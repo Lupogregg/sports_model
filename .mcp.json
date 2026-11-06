@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "sports-game-odds": {
+      "type": "stdio",
+      "command": "venv/Scripts/python.exe",
+      "args": ["sgo_mcp_server.py"]
+    }
+  }
+}
