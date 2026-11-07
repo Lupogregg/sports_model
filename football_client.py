@@ -17,6 +17,7 @@ Data notes (verified against live responses, Nov 2026):
 
 import difflib
 import os
+import time
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,41 +30,126 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 BASE_URL = "https://apiv3.apifootball.com/"
 TIMEOUT = 60
 
-# SGO leagueID -> APIfootball.com league_id. EPL is mapped for when the SGO
-# plan includes it (currently SGO returns 400 for EPL).
+# League key -> APIfootball.com league_id. The first two are also SGO leagueIDs
+# on the current plan; the rest are APIfootball-only (SGO returns 400 for them),
+# so they get APIfootball predictions / Dixon-Coles but no market prices.
+# IDs verified from get_events responses, Nov 2026.
 LEAGUES = {
     "UEFA_CHAMPIONS_LEAGUE": 3,
     "MLS": 332,
     "EPL": 152,
+    "CHAMPIONSHIP": 153,
+    "FA_CUP": 146,
+    "LIGUE_1": 168,
+    "SERIE_A": 207,
+    "LA_LIGA": 302,
+    "SCOTTISH_PREMIERSHIP": 279,
+    "BUNDESLIGA": 175,
+    "AUSTRIA_BUNDESLIGA": 56,
 }
+SGO_LEAGUES = {"UEFA_CHAMPIONS_LEAGUE", "MLS"}
 
 
 class FootballAPIError(RuntimeError):
     pass
 
 
-def _get(action: str, **params) -> list:
+def _get(action: str, retries: int = 3, **params) -> list:
     key = (os.getenv("API_FOOTBALL_KEY") or "").strip()
     if not key:
         raise FootballAPIError("API_FOOTBALL_KEY is not set. Add it to .env.")
-    resp = requests.get(
-        BASE_URL, params={"action": action, "APIkey": key, **params}, timeout=TIMEOUT
-    )
+    # Large responses (e.g. all leagues for several days) sometimes drop
+    # mid-transfer; retry those with a short backoff.
+    for attempt in range(retries):
+        try:
+            resp = requests.get(
+                BASE_URL, params={"action": action, "APIkey": key, **params}, timeout=TIMEOUT
+            )
+            break
+        except requests.RequestException as e:
+            if attempt == retries - 1:
+                raise FootballAPIError(f"APIfootball request failed after {retries} tries: {e}")
+            time.sleep(2 * (attempt + 1))
     if resp.status_code != 200:
         raise FootballAPIError(f"APIfootball error {resp.status_code}: {resp.text[:300]}")
     body = resp.json()
     if isinstance(body, dict):
         msg = str(body.get("message", ""))
-        if "no event found" in msg.lower() or "no team found" in msg.lower():
+        if any(t in msg.lower() for t in ("no event found", "no team found", "no probabilities found")):
             return []
         raise FootballAPIError(f"APIfootball error: {body.get('error')} {msg}")
     return body
 
 
-def _league_id(league: str) -> int:
+def _league_id(league: str | int) -> int:
+    """League key ('MLS') or a raw APIfootball league_id ('332' / 332)."""
+    if str(league).isdigit():
+        return int(league)
     if league.upper() not in LEAGUES:
         raise FootballAPIError(f"Unmapped league {league!r}. Known: {', '.join(LEAGUES)}")
     return LEAGUES[league.upper()]
+
+
+def _month_chunks(start: str, end: str):
+    """Split [start, end] (YYYY-MM-DD) into <=31-day windows: big ranges time out."""
+    a, b = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    while a <= b:
+        c = min(a + timedelta(days=30), b)
+        yield a.strftime("%Y-%m-%d"), c.strftime("%Y-%m-%d")
+        a = c + timedelta(days=1)
+
+
+def get_events_range(start: str, end: str, league: str | int | None = None) -> list[dict]:
+    """Raw get_events rows for a date range (any league if league is None)."""
+    extra = {"league_id": _league_id(league)} if league is not None else {}
+    out = []
+    for a, b in _month_chunks(start, end):
+        out.extend(_get("get_events", **{"from": a, "to": b}, timezone="UTC", **extra))
+    return out
+
+
+def get_predictions_range(start: str, end: str, league: str | int | None = None) -> list[dict]:
+    """Raw get_predictions rows for a date range (any league if league is None)."""
+    extra = {"league_id": _league_id(league)} if league is not None else {}
+    out = []
+    for a, b in _month_chunks(start, end):
+        out.extend(_get("get_predictions", **{"from": a, "to": b}, timezone="UTC", **extra))
+    return out
+
+
+PRED_KEYS = {"home_win": "prob_HW", "draw": "prob_D", "away_win": "prob_AW",
+             "match_over_1.5": "prob_O_1", "match_over_2.5": "prob_O",
+             "match_over_3.5": "prob_O_3", "btts": "prob_bts"}
+
+
+def parse_prediction(p: dict) -> dict[str, float] | None:
+    """APIfootball prediction row -> {market: prob 0-1}, or None if it fails sanity checks.
+
+    Rejects rows whose 1X2 doesn't sum to ~100%, whose over lines aren't
+    decreasing, or with over 1.5 below 30% (placeholder rows such as 0/0 or
+    4%/4% appear in lower leagues).
+    """
+    out = {}
+    for k, src in PRED_KEYS.items():
+        try:
+            out[k] = float(p.get(src)) / 100
+        except (TypeError, ValueError):
+            return None
+    if not 0.9 < out["home_win"] + out["draw"] + out["away_win"] < 1.1:
+        return None
+    if not out["match_over_1.5"] > out["match_over_2.5"] > out["match_over_3.5"]:
+        return None
+    if out["match_over_1.5"] < 0.3:
+        return None
+    return out
+
+
+def final_score(e: dict) -> tuple[int, int] | None:
+    """90-minute score of a finished get_events row, else None."""
+    if e.get("match_status") != "Finished":
+        return None
+    hs, as_ = _ft(e, "home"), _ft(e, "away")
+    return None if hs is None or as_ is None else (hs, as_)
 
 
 def _lineup(side: dict) -> list[str]:
@@ -97,6 +183,23 @@ def _int(v) -> int:
         return int(v)
     except (TypeError, ValueError):
         return 0
+
+
+def get_squad(team_id: str) -> list[dict]:
+    """A team's players, most appearances first (one request).
+
+    Dicts: player, position, apps, goals, injured (bool).
+    """
+    teams = _get("get_teams", team_id=team_id)
+    players = teams[0].get("players", []) if teams else []
+    out = [{
+        "player": p.get("player_name", "?"),
+        "position": p.get("player_type", ""),
+        "apps": _int(p.get("player_match_played")),
+        "goals": _int(p.get("player_goals")),
+        "injured": p.get("player_injured") == "Yes",
+    } for p in players]
+    return sorted(out, key=lambda p: -p["apps"])
 
 
 def get_injured(team_id: str) -> list[dict]:

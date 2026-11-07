@@ -311,5 +311,202 @@ def football_goals(
     return "\n".join(notes + [header, ""]) + "\n\n".join(blocks)
 
 
+@mcp.tool()
+def value_bets(
+    league: str = "MLS",
+    min_ev_percent: float = 3.0,
+    max_decimal_odds: float = 6.0,
+    min_books: int = 3,
+    books: str = "",
+    include_props: bool = False,
+    max_age_minutes: float = 120,
+    record: bool = False,
+    max_rows: int = 40,
+) -> str:
+    """
+    Price shopping: bookmaker prices above SGO's no-vig fair value, best EV first.
+
+    For every open goals market (3-way, moneyline, totals, spreads, BTTS; plus
+    player props with include_props) and every bookmaker's main and alt lines,
+    EV = fair probability (same line) x decimal price - 1. Quarter Kelly is a
+    cautious stake as % of bankroll.
+
+    An outlier price is often stale and may be pulled or limited. The fair
+    value includes the flagged book itself, and `books` restricts the scan to
+    bookmakers you can actually use (SGO lists US books).
+
+    Args:
+        league: SGO league, 'MLS' or 'UEFA_CHAMPIONS_LEAGUE' on the current plan.
+        min_ev_percent: Minimum EV in percent (default 3).
+        max_decimal_odds: Ignore longer prices (noisy fair values).
+        min_books: Minimum books behind the fair value at that line.
+        books: Comma-separated bookmaker IDs to include (e.g. 'fanduel,draftkings'); empty = all.
+        include_props: Also scan player props.
+        max_age_minutes: Skip prices not updated within this many minutes.
+        record: Save the rows as picks (price kept as first seen) for grading and CLV.
+        max_rows: Rows to show.
+    """
+    import value_bets as vb
+    try:
+        events = sgo.get_upcoming_events(league, max_events=100, include_alt_lines=True)
+    except sgo.SGOError as e:
+        return str(e)
+    rows = vb.find_value(events, min_ev=min_ev_percent / 100, min_books=min_books,
+                         books=[b.strip() for b in books.split(",") if b.strip()] or None,
+                         max_decimal_odds=max_decimal_odds, include_props=include_props,
+                         max_age_minutes=max_age_minutes)
+    head = f"{league.upper()}: {len(rows)} prices >= {min_ev_percent}% EV across {len(events)} events"
+    if record and rows:
+        head += f"; recorded {vb.record_picks(rows, league)} picks"
+    return head + "\n" + vb.format_rows(rows, max_rows)
+
+
+@mcp.tool()
+def lineup_watch(league: str = "MLS", date: str | None = None, window_minutes: int = 120,
+                 n_regulars: int = 11) -> str:
+    """
+    Team-news timing: for fixtures kicking off within `window_minutes`, list the
+    regular starters (top n by appearances) missing from the announced XI, and
+    SGO's fair 3-way price now vs at open vs this tool's previous snapshot.
+
+    Flags teams missing 2+ regulars whose price hasn't moved since the last
+    snapshot. Run once before lineups (baseline) and again after; e.g. /loop
+    every 10-15 min around kickoff. APIfootball cost: 1 + 2 per fixture with lineups.
+
+    Args:
+        league: League key ('MLS', 'UEFA_CHAMPIONS_LEAGUE', 'EPL', ...). Non-SGO
+            leagues show lineups only.
+        date: Fixture date YYYY-MM-DD (UTC); default today.
+        window_minutes: Look-ahead window from now.
+        n_regulars: How many most-used players count as regulars.
+    """
+    import football_client as fb
+    import lineup_watch as lw
+    try:
+        return lw.watch(league, date, window_minutes, n_regulars)
+    except fb.FootballAPIError as e:
+        return str(e)
+
+
+@mcp.tool()
+def record_predictions(date_from: str, date_to: str | None = None, leagues: str = "",
+                       all_leagues: bool = False) -> str:
+    """
+    Save predictions for later scoring: APIfootball's probabilities, team goals
+    derived from them, Dixon-Coles, and SGO market prices (MLS/UCL), all keyed
+    to the same fixtures. Run before kickoff; grade_predictions after.
+
+    Args:
+        date_from: First fixture date YYYY-MM-DD (UTC).
+        date_to: Last fixture date (default date_from).
+        leagues: Comma-separated league keys (default: EPL, Championship, FA Cup,
+            Ligue 1, Serie A, La Liga, Scottish Prem, Bundesliga, Austria
+            Bundesliga, MLS, UCL).
+        all_leagues: Also save APIfootball predictions for every league (no
+            Dixon-Coles for those).
+    """
+    import football_client as fb
+    import tracker
+    try:
+        return tracker.record(date_from, date_to,
+                              [x.strip() for x in leagues.split(",") if x.strip()] or None,
+                              all_leagues=all_leagues)
+    except (fb.FootballAPIError, sgo.SGOError) as e:
+        return str(e)
+
+
+@mcp.tool()
+def grade_predictions() -> str:
+    """Grade saved predictions and picks whose games have finished (results +
+    SGO closing prices for CLV)."""
+    import football_client as fb
+    import tracker
+    try:
+        return tracker.grade()
+    except (fb.FootballAPIError, sgo.SGOError) as e:
+        return str(e)
+
+
+@mcp.tool()
+def prediction_report(since: str | None = None) -> str:
+    """
+    Accuracy of every saved source: Brier / log loss per market vs a base-rate
+    benchmark, head-to-head on the same fixtures, calibration, and for
+    value-bet picks P/L, ROI and closing-line value (CLV).
+
+    Args:
+        since: Only fixtures kicking off on/after this date (YYYY-MM-DD).
+    """
+    import tracker
+    return tracker.report(since)
+
+
+@mcp.tool()
+def dixon_coles_predict(league: str = "MLS", date_from: str | None = None,
+                        date_to: str | None = None) -> str:
+    """
+    Dixon-Coles model predictions for a league's fixtures: 1X2, match over
+    1.5/2.5, BTTS, each team 1+/2+ goals and expected goals. Fitted on the last
+    two years of the league's results (recent games weighted more). Teams with
+    under 6 matches in that window (e.g. newly promoted) are skipped.
+
+    Args:
+        league: League key ('MLS', 'EPL', 'SERIE_A', ...) or APIfootball league_id.
+        date_from: First fixture date YYYY-MM-DD (UTC); default today.
+        date_to: Last fixture date (default date_from).
+    """
+    import dixon_coles as dc
+    import football_client as fb
+    from datetime import datetime, timezone
+    date_from = date_from or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        model, rows = dc.predict_fixtures(league, date_from, date_to)
+    except fb.FootballAPIError as e:
+        return str(e)
+    if not rows:
+        return f"No {league} fixtures {date_from}..{date_to or date_from}."
+    out = [f"{league} Dixon-Coles (home adv {model.home:+.2f}, rho {model.rho:+.2f}, "
+           f"{len(model.teams)} teams)",
+           f"{'kickoff':16} {'fixture':40} {'H':>4} {'D':>4} {'A':>4} {'o1.5':>5} {'o2.5':>5} "
+           f"{'BTTS':>5} {'H1+':>4} {'H2+':>4} {'A1+':>4} {'A2+':>4} {'xG':>9}"]
+    for r in sorted(rows, key=lambda r: r["kickoff"]):
+        p = r.get("pred")
+        name = f"{r['home']} v {r['away']}"[:40]
+        if not p:
+            out.append(f"{r['kickoff'][:16].replace('T', ' '):16} {name:40} insufficient history")
+            continue
+        out.append(f"{r['kickoff'][:16].replace('T', ' '):16} {name:40} {p['home_win']:4.0%} "
+                   f"{p['draw']:4.0%} {p['away_win']:4.0%} {p['match_over_1.5']:5.0%} "
+                   f"{p['match_over_2.5']:5.0%} {p['btts']:5.0%} {p['home_over_0.5']:4.0%} "
+                   f"{p['home_over_1.5']:4.0%} {p['away_over_0.5']:4.0%} {p['away_over_1.5']:4.0%} "
+                   f"{p['xg_home']:.1f}-{p['xg_away']:.1f}")
+    return "\n".join(out)
+
+
+@mcp.tool()
+def dixon_coles_backtest(league: str = "MLS", test_from: str = "2025-03-01",
+                         test_to: str = "2025-10-31", use_market: bool = False) -> str:
+    """
+    Walk-forward backtest: refit Dixon-Coles weekly on past results only, predict
+    each week, and score it (log loss / Brier, calibration) against APIfootball's
+    predictions and, for MLS/UCL, SGO's closing no-vig prices; plus a betting
+    simulation at SGO closing consensus prices. Slow: a season takes minutes and
+    ~2 APIfootball requests per month of history (cached after the first run).
+
+    Args:
+        league: League key or APIfootball league_id.
+        test_from: Start of the test period (YYYY-MM-DD).
+        test_to: End of the test period.
+        use_market: Also compare against SGO closing prices (MLS/UCL). Costs one
+            SGO entity per match from the 2,500/month amateur allowance.
+    """
+    import dixon_coles as dc
+    import football_client as fb
+    try:
+        return dc.backtest(league, test_from, test_to, use_market=use_market)
+    except (fb.FootballAPIError, sgo.SGOError) as e:
+        return str(e)
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")
