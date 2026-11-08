@@ -76,3 +76,28 @@ def fit_poisson_to_probs(target: dict[str, float]) -> tuple[float, float] | None
 
 def independent_matrix(lh: float, la: float) -> np.ndarray:
     return poisson_pmf(lh)[:, None] * poisson_pmf(la)[None, :]
+
+
+def outcome_prob(m: np.ndarray, market: str, line: float | None = None) -> float | None:
+    """Probability of a daily-picks market from a (home x away) goal matrix.
+
+    market: home_win, draw, away_win, dc_1X, dc_X2, dc_12, dnb_home, dnb_away
+    (draw-no-bet: probability of winning given no draw), btts_yes, btts_no,
+    {match,home,away}_{over,under} with a .5 line.
+    """
+    m = m / m.sum()
+    hg, ag = _G[:, None], _G[None, :]
+    hw, d, aw = float(m[hg > ag].sum()), float(np.trace(m)), float(m[hg < ag].sum())
+    simple = {"home_win": hw, "draw": d, "away_win": aw, "dc_1X": hw + d, "dc_X2": d + aw,
+              "dc_12": hw + aw, "dnb_home": hw / (hw + aw), "dnb_away": aw / (hw + aw),
+              "btts_yes": float(m[1:, 1:].sum()), "btts_no": 1 - float(m[1:, 1:].sum())}
+    if market in simple:
+        return simple[market]
+    if line is None:
+        return None
+    who, side = market.rsplit("_", 1)
+    goals = {"match": hg + ag, "home": hg + 0 * ag, "away": ag + 0 * hg}.get(who)
+    if goals is None or side not in ("over", "under"):
+        return None
+    over = float(m[goals > line].sum())
+    return over if side == "over" else 1 - over

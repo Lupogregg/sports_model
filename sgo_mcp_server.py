@@ -508,5 +508,51 @@ def dixon_coles_backtest(league: str = "MLS", test_from: str = "2025-03-01",
         return str(e)
 
 
+
+@mcp.tool()
+def daily_picks(
+    date: str | None = None,
+    leagues: str = "",
+    min_prob_percent: float = 85.0,
+    max_prob_percent: float = 93.0,
+    max_picks: int = 8,
+    min_picks: int = 5,
+    max_requests: int = 40,
+    model_check: bool = True,
+    record: bool = True,
+) -> str:
+    """
+    Today's high-conviction outcomes: up to `max_picks` (one per fixture) whose
+    market probability is between min and max percent, from API-Sports odds
+    (~10 bookmakers incl. Pinnacle, margin removed, median across books).
+
+    Markets: 1X2, double chance, draw-no-bet, match/team over-under (.5 lines),
+    BTTS. Picks where Dixon-Coles disagrees by >6pp are dropped. Ranked by EV
+    at the best price found. Saved to the tracker for grading.
+
+    API-Sports free plan: 100 requests/day, one per fixture's odds (cached 3 h),
+    so `max_requests` caps the scan. Six ~89% picks all win only ~50% of the time.
+
+    Args:
+        date: Fixture date YYYY-MM-DD (UTC); default today.
+        leagues: Comma-separated keys (EPL, CHAMPIONSHIP, FA_CUP, LIGUE_1, SERIE_A,
+            LA_LIGA, SCOTTISH_PREMIERSHIP, BUNDESLIGA, BUNDESLIGA_2,
+            AUSTRIA_BUNDESLIGA, EREDIVISIE, PRIMEIRA_LIGA, MLS,
+            UEFA_CHAMPIONS_LEAGUE, SERIE_B, LA_LIGA_2); empty = default set.
+        min_prob_percent / max_prob_percent: Probability band.
+        max_picks / min_picks: Target number of picks (never padded).
+        max_requests: Max new API-Sports odds requests for this run.
+        model_check: Cross-check with Dixon-Coles (uses apifootball.com requests).
+        record: Save picks to the tracker.
+    """
+    import api_sports_client as aps
+    import daily_picks as dp
+    try:
+        return dp.find_picks(date, [x.strip() for x in leagues.split(",") if x.strip()] or None,
+                             min_prob_percent / 100, max_prob_percent / 100, max_picks, min_picks,
+                             max_requests, model_check=model_check, record=record)
+    except aps.APISportsError as e:
+        return str(e)
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

@@ -13,6 +13,7 @@ import value_bets as vb  # noqa: E402
 import sgo_client as sgo  # noqa: E402
 import tracker  # noqa: E402
 import lineup_watch as lw  # noqa: E402
+import daily_picks as dp  # noqa: E402
 
 
 class GoalModelTests(unittest.TestCase):
@@ -122,6 +123,40 @@ class LineupTests(unittest.TestCase):
                               ("Cody Gakpo", 20), ("Unused Kid", 0)]]
         miss = lw.missing_regulars(squad, ["M. Salah", "V. van Dijk", "Alisson"], n_regulars=4)
         self.assertEqual([p["player"] for p in miss], ["Cody Gakpo"])
+
+
+class DailyPicksTests(unittest.TestCase):
+    def _book(self, name, h, d, a, o15, u15):
+        return {"name": name, "bets": [
+            {"id": 1, "values": [{"value": "Home", "odd": h}, {"value": "Draw", "odd": d},
+                                 {"value": "Away", "odd": a}]},
+            {"id": 12, "values": [{"value": "Home/Draw", "odd": "1.12"}, {"value": "Draw/Away", "odd": "2.4"},
+                                  {"value": "Home/Away", "odd": "1.3"}]},
+            {"id": 5, "values": [{"value": "Over 1.5", "odd": o15}, {"value": "Under 1.5", "odd": u15},
+                                 {"value": "Over 2.25", "odd": "1.9"}, {"value": "Under 2.25", "odd": "1.9"}]}]}
+
+    def test_consensus_median_and_best_price(self):
+        entry = {"bookmakers": [self._book("A", "1.50", "4.2", "6.5", "1.20", "4.5"),
+                                self._book("B", "1.52", "4.1", "6.2", "1.22", "4.3"),
+                                self._book("Pinnacle", "1.55", "4.3", "6.6", "1.21", "4.6")]}
+        c = dp.consensus(entry)
+        self.assertIn(("dc_1X", None), c)
+        self.assertNotIn(("match_over", 2.25), c)          # quarter lines skipped
+        self.assertAlmostEqual(c[("match_over", 1.5)]["price"], 1.22)
+        self.assertEqual(c[("match_over", 1.5)]["book"], "B")
+        self.assertGreater(c[("dc_1X", None)]["fair"], 0.8)
+        self.assertIsNotNone(c[("home_win", None)]["pinnacle"])
+
+    def test_settle_and_outcome_prob(self):
+        self.assertAlmostEqual(dp.settle("dc_1X", None, 1, 1, 1.15), 0.15)
+        self.assertEqual(dp.settle("dnb_home", None, 0, 0, 1.3), 0.0)
+        self.assertEqual(dp.settle("away_under", 1.5, 0, 2, 1.2), -1.0)
+        self.assertAlmostEqual(dp.settle("match_over", 1.5, 2, 0, 1.25), 0.25)
+        m = gm.independent_matrix(1.5, 1.0)
+        mk = gm.markets_from_matrix(m)
+        self.assertAlmostEqual(gm.outcome_prob(m, "match_over", 2.5), mk["match_over_2.5"], places=6)
+        self.assertAlmostEqual(gm.outcome_prob(m, "dc_X2"), mk["draw"] + mk["away_win"], places=6)
+        self.assertAlmostEqual(gm.outcome_prob(m, "home_under", 0.5), 1 - mk["home_over_0.5"], places=6)
 
 
 if __name__ == "__main__":

@@ -237,6 +237,34 @@ def grade(now: str | None = None) -> str:
                             (stamp, f"void: {status}", r["id"]))
                 void += 1
 
+    # daily picks: API-Sports results (90-minute score), one cached request per date
+    aps_rows = [r for r in rows if r["match_key"].startswith("aps:")]
+    if aps_rows:
+        import api_sports_client as aps
+        import daily_picks as dp
+        by_day = defaultdict(list)
+        for r in aps_rows:
+            by_day[r["kickoff"][:10]].append(r)
+        for day, items in sorted(by_day.items()):
+            fx = {str(f["fixture"]["id"]): f for f in aps.get_fixtures_by_date(day, max_age_hours=0.25)[0]}
+            for r in items:
+                f = fx.get(r["match_key"][4:])
+                if not f:
+                    continue
+                st = f["fixture"]["status"]["short"]
+                ft = (f.get("score") or {}).get("fulltime") or {}
+                if st in ("FT", "AET", "PEN") and ft.get("home") is not None:
+                    line = None if r["line"] == db.NO_LINE else r["line"]
+                    profit = dp.settle(r["market"], line, ft["home"], ft["away"], r["odds_dec"])
+                    outcome = None if profit is None or profit == 0 else int(profit > 0)
+                    con.execute("UPDATE predictions SET outcome=?, profit=?, graded_at=? WHERE id=?",
+                                (outcome, profit, stamp, r["id"]))
+                    graded += 1
+                elif st in ("PST", "CANC", "ABD", "AWD", "WO"):
+                    con.execute("UPDATE predictions SET graded_at=?, note=note||? WHERE id=?",
+                                (stamp, f" void: {st}", r["id"]))
+                    void += 1
+
     # picks: SGO results + closing prices
     ids = sorted({r["match_key"][4:] for r in sgo_rows})
     for k in range(0, len(ids), 25):
@@ -295,7 +323,7 @@ def report(since: str | None = None) -> str:
         q += " AND kickoff >= ?"
         args = (since,)
     rows = [dict(r) for r in con.execute(q, args)]
-    preds = [r for r in rows if r["source"] != "value_bet"]
+    preds = [r for r in rows if r["source"] not in ("value_bet", "daily_pick")]
     out = [f"Graded predictions: {len(preds)} fixture-level, "
            f"{sum(r['source'] == 'value_bet' for r in rows)} value-bet picks"
            + (f" (kickoff since {since})" if since else "")]
@@ -350,6 +378,22 @@ def report(since: str | None = None) -> str:
                              f"{sum(r['outcome'] for r in b) / len(b):.0%} (n={len(b)})")
         if cells:
             out.append(f"  {src}: " + "; ".join(cells))
+
+    # daily picks: hit rate vs stated probability, and P/L
+    dps = [dict(r) for r in con.execute(
+        "SELECT * FROM predictions WHERE source='daily_pick' AND graded_at IS NOT NULL AND profit IS NOT NULL"
+        + (" AND kickoff >= ?" if since else ""), args)]
+    if dps:
+        settled = [d for d in dps if d["outcome"] is not None]
+        hits = sum(d["outcome"] for d in settled)
+        avg_p = sum(d["prob"] for d in settled) / len(settled) if settled else 0
+        profit = sum(d["profit"] for d in dps)
+        if settled:
+            out.append(f"\nDaily picks (85-93% band): {len(settled)} settled, won {hits} "
+                       f"({hits / len(settled):.1%} vs {avg_p:.1%} stated); P/L {profit:+.2f} units "
+                       f"(ROI {profit / len(dps):+.1%} at best prices)")
+        else:
+            out.append("\nDaily picks: none settled yet")
 
     # picks: ROI and CLV
     picks = [dict(r) for r in con.execute(

@@ -183,6 +183,28 @@ def devig_pair(d_side: float, d_other: float) -> float:
     return a ** ((lo + hi) / 2)
 
 
+def devig_multi(decimals: list[float]) -> list[float]:
+    """No-vig probabilities for a full set of outcomes (e.g. 1X2), power method.
+
+    Solves sum((1/d_i)^k) = 1. With two outcomes this equals devig_pair.
+    """
+    imp = [1 / d for d in decimals]
+    if sum(imp) <= 1:
+        s = sum(imp)
+        return [p / s for p in imp]
+    lo, hi = 1.0, 10.0
+    for _ in range(60):
+        k = (lo + hi) / 2
+        if sum(p ** k for p in imp) > 1:
+            lo = k
+        else:
+            hi = k
+    k = (lo + hi) / 2
+    out = [p ** k for p in imp]
+    s = sum(out)
+    return [p / s for p in out]
+
+
 def match_name(event: dict) -> str:
     teams = event.get("teams", {})
     home = teams.get("home", {}).get("names", {}).get("short", "Home")

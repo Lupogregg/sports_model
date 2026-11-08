@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS matches (       -- finished results cache for model f
     ag         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_matches_league ON matches (league_id, date);
+
+CREATE TABLE IF NOT EXISTS api_cache (      -- raw API responses, to save request quota
+    key        TEXT PRIMARY KEY,           -- e.g. 'aps:odds:<fixture_id>'
+    fetched_at TEXT NOT NULL,
+    body       TEXT NOT NULL
+);
 """
 
 NO_LINE = -999.0

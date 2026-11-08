@@ -12,6 +12,8 @@ Sports betting odds analysis using the Sports Game Odds (SGO) v2 API.
 - `tracker.py` — record predictions from all sources keyed `af:<match_id>`, grade from results, report Brier/calibration/CLV. CLI: `python tracker.py record|grade|report`.
 - `goal_model.py` — score-matrix → markets; Poisson fit to APIfootball probabilities (team 1+/2+).
 - `db.py` — SQLite at `data/predictions.db` (gitignored).
+- `api_sports_client.py` — API-Football v3 by API-Sports (`API_SPORTS_KEY`; NOT apifootball.com). Fixtures by date + odds by fixture, cached in DB `api_cache`. League IDs in `LEAGUES` (EPL 39, Ligue 1 61, Serie A 135, La Liga 140, Bundesliga 78, MLS 253, UCL 2...).
+- `daily_picks.py` — 5-8 outcomes at 85-93% market probability (median power-de-vigged across ~10 books incl. Pinnacle), Dixon-Coles cross-check, one per fixture, saved as `daily_pick` and graded from API-Sports scores. MCP tool `daily_picks`; CLI `python daily_picks.py [date] [--no-record]`.
 - Tests (offline): `venv\Scripts\python.exe -m unittest discover tests`
 
 ## Data notes (verified Nov 2026)
@@ -20,6 +22,7 @@ Sports betting odds analysis using the Sports Game Odds (SGO) v2 API.
 - SGO soccer `yn` markets ("Any Goals Yes/No") = stat > 0 for the team/match in the period. `ml3way` opposing oddID is the double chance (`away+draw`).
 - **SGO budget (amateur tier): 2,500 entities/month (each event returned = 1), 10 requests/minute.** Check with `sgo_client.usage_summary()`. A value scan or lineup watch costs ~15 events per league; a season of closing prices ~540. `_get` waits 61 s and retries on 429.
 - Two-way de-vig uses the power method (`sgo_client.devig_pair`); proportional de-vig overstated long-shot alt lines (e.g. over 5.5 at 20% vs 16.6%) and produced false value flags.
+- **API-Sports free plan: 100 requests/day, 10/minute** (client paces itself). Current season works for `fixtures?date=` and `odds?fixture=`, but any `league`+`season=2026` query returns "Free plans do not have access to this season, try from 2022 to 2024". Pre-match odds refresh ~every 4 h. `/injuries?fixture=` returned nothing for EPL; fixture statistics include `expected_goals`. Its 1X2 no-vig agreed with SGO within 1-3pp on MLS.
 - SGO books are US sportsbooks (unibet, betmgm, fanduel, williamhill, pointsbet, bovada, caesars, espnbet, draftkings).
 
 ## Setup / run
