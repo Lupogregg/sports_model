@@ -60,6 +60,50 @@ CREATE TABLE IF NOT EXISTS matches (       -- finished results cache for model f
 );
 CREATE INDEX IF NOT EXISTS ix_matches_league ON matches (league_id, date);
 
+CREATE TABLE IF NOT EXISTS acca_legs (      -- every outcome the accumulator scan considered
+    id          INTEGER PRIMARY KEY,
+    sport       TEXT NOT NULL,
+    game_id     INTEGER NOT NULL,           -- API-Sports fixture / game id
+    sel         TEXT NOT NULL,              -- JSON selection key, used to settle
+    kickoff     TEXT NOT NULL,              -- UTC ISO
+    league      TEXT NOT NULL DEFAULT '',
+    country     TEXT NOT NULL DEFAULT '',
+    major       INTEGER NOT NULL DEFAULT 0,
+    home        TEXT NOT NULL DEFAULT '',
+    away        TEXT NOT NULL DEFAULT '',
+    label       TEXT NOT NULL DEFAULT '',
+    market      TEXT NOT NULL DEFAULT '',   -- bookmaker market name
+    family      TEXT NOT NULL DEFAULT '',   -- e.g. 'total under', 'win (incl. OT)'
+    first_seen  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    scans       INTEGER NOT NULL DEFAULT 1,
+    first_fair  REAL NOT NULL,              -- median no-vig prob at first scan (for movement)
+    fair        REAL NOT NULL,              -- ... at the latest scan
+    pinnacle    REAL,                       -- Pinnacle no-vig prob, latest scan
+    n_books     INTEGER NOT NULL,
+    spread      REAL NOT NULL,              -- max - min no-vig prob across books
+    best        REAL NOT NULL,              -- best price, latest scan
+    best_book   TEXT NOT NULL DEFAULT '',
+    price       REAL NOT NULL,              -- second-best price, latest scan
+    chosen      INTEGER NOT NULL DEFAULT 0, -- was the game's best leg in some scan
+    on_slip     INTEGER NOT NULL DEFAULT 0, -- made a slip in some scan
+    outcome     INTEGER,                    -- 1 won, 0 lost, NULL ungraded / void / push
+    graded_at   TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    UNIQUE (sport, game_id, sel)
+);
+CREATE INDEX IF NOT EXISTS ix_acca_ungraded ON acca_legs (graded_at, kickoff);
+
+CREATE TABLE IF NOT EXISTS acca_slips (
+    id          INTEGER PRIMARY KEY,
+    created_at  TEXT NOT NULL,
+    lo          REAL NOT NULL,
+    hi          REAL NOT NULL,
+    odds        REAL NOT NULL,              -- product of leg prices (second-best)
+    prob        REAL NOT NULL,              -- product of leg fair probs
+    leg_ids     TEXT NOT NULL               -- JSON list of acca_legs.id
+);
+
 CREATE TABLE IF NOT EXISTS api_cache (      -- raw API responses, to save request quota
     key        TEXT PRIMARY KEY,           -- e.g. 'aps:odds:<fixture_id>'
     fetched_at TEXT NOT NULL,

@@ -22,6 +22,7 @@ TIMEOUT = 30
 
 # Rate-limit headers from the most recent request (daily and per-minute).
 last_limits: dict[str, str] = {}
+limits_by_base: dict[str, dict[str, str]] = {}  # per sport API (separate quotas)
 
 
 class APISportsError(RuntimeError):
@@ -36,23 +37,27 @@ def _headers() -> dict:
 
 
 PER_MINUTE = 10          # free plan; the X-RateLimit-Limit header confirms it
-_recent: list[float] = []  # timestamps of requests in the last minute
+_recent: dict[str, list[float]] = {}  # per host: timestamps of requests in the last minute
 
 
-def _pace() -> None:
-    """Sleep as needed to stay under PER_MINUTE requests in any 60-second window."""
+def _pace(base: str = BASE_URL) -> None:
+    """Sleep as needed to stay under PER_MINUTE requests to one host in any 60-second window.
+
+    Each sport API has its own per-minute limit, so hosts are paced separately.
+    """
+    recent = _recent.setdefault(base, [])
     now = time.monotonic()
-    _recent[:] = [t for t in _recent if now - t < 60]
-    if len(_recent) >= PER_MINUTE - 1:  # keep one spare for /status or other callers
-        time.sleep(60 - (now - _recent[0]) + 0.5)
-    _recent.append(time.monotonic())
+    recent[:] = [t for t in recent if now - t < 60]
+    if len(recent) >= PER_MINUTE - 1:  # keep one spare for /status or other callers
+        time.sleep(60 - (now - recent[0]) + 0.5)
+    recent.append(time.monotonic())
 
 
-def _get(path: str, retries: int = 3, **params) -> dict:
-    _pace()
+def _get(path: str, retries: int = 3, base: str = BASE_URL, **params) -> dict:
+    _pace(base)
     for attempt in range(retries):
         try:
-            resp = requests.get(f"{BASE_URL}/{path.lstrip('/')}", headers=_headers(),
+            resp = requests.get(f"{base}/{path.lstrip('/')}", headers=_headers(),
                                 params=params, timeout=TIMEOUT)
             break
         except requests.RequestException as e:
@@ -63,16 +68,17 @@ def _get(path: str, retries: int = 3, **params) -> dict:
               "X-RateLimit-Limit", "X-RateLimit-Remaining"):
         if h in resp.headers:
             last_limits[h] = resp.headers[h]
+            limits_by_base.setdefault(base, {})[h.lower()] = resp.headers[h]
     if resp.status_code == 429 and retries > 0 and "minute" in resp.text:
         time.sleep(61)
-        return _get(path, retries - 1, **params)
+        return _get(path, retries - 1, base, **params)
     if resp.status_code != 200:
         raise APISportsError(f"API-Sports error {resp.status_code}: {resp.text[:300]}")
     body = resp.json()
     errors = body.get("errors")
     if errors and isinstance(errors, dict) and "rateLimit" in errors and retries > 0:
         time.sleep(61)
-        return _get(path, retries - 1, **params)
+        return _get(path, retries - 1, base, **params)
     if errors:
         raise APISportsError(f"API-Sports error: {errors}")
     return body
@@ -148,11 +154,21 @@ def _cached(key: str, max_age_hours: float, fetch):
 def get_fixtures_by_date(date: str, max_age_hours: float = 1.0) -> tuple[list[dict], bool]:
     """All fixtures on a UTC date (one request, cached). Returns (fixtures, from_cache).
 
-    Works on the free plan for the current season (league+season queries don't).
+    Free plan: only dates from yesterday to tomorrow (else APISportsError "Free plans do
+    not have access to this date"); use get_fixture(id) for older games.
     """
     body, hit = _cached(f"aps:fixtures:{date}", max_age_hours,
                         lambda: _get("fixtures", date=date, timezone="UTC"))
     return body.get("response") or [], hit
+
+
+def get_fixture(fixture_id: int, max_age_hours: float = 0.25) -> dict | None:
+    """One fixture by id (one request, cached). Works on the free plan for dates outside
+    the yesterday-to-tomorrow window that `fixtures?date=` is limited to; `ids=` batching
+    is not allowed on the free plan."""
+    body, _ = _cached(f"aps:fixture:{fixture_id}", max_age_hours, lambda: _get("fixtures", id=fixture_id))
+    resp = body.get("response") or []
+    return resp[0] if resp else None
 
 
 def get_fixture_odds(fixture_id: int, max_age_hours: float = 3.0) -> tuple[dict | None, bool]:
@@ -171,6 +187,53 @@ def remaining_today() -> str:
     lim = last_limits.get("x-ratelimit-requests-limit")
     rem = last_limits.get("x-ratelimit-requests-remaining")
     return f"API-Sports requests left today: {rem}/{lim}" if rem else ""
+
+
+
+# --- other sports ---------------------------------------------------------------------
+# Same key, same response shape, one host (and one 100/day free quota) per sport.
+# Endpoints: /games?date= and /odds?game=. Verified on the free plan, Nov 2026.
+SPORT_HOSTS = {
+    "basketball": "https://v1.basketball.api-sports.io",
+    "hockey": "https://v1.hockey.api-sports.io",
+    "volleyball": "https://v1.volleyball.api-sports.io",
+    "handball": "https://v1.handball.api-sports.io",
+    "baseball": "https://v1.baseball.api-sports.io",
+    "rugby": "https://v1.rugby.api-sports.io",
+    "american-football": "https://v1.american-football.api-sports.io",
+}
+
+
+def get_games_by_date(sport: str, date: str, max_age_hours: float = 1.0) -> tuple[list[dict], bool]:
+    """All games of a non-football sport on a UTC date (one request, cached)."""
+    base = SPORT_HOSTS[sport]
+    body, hit = _cached(f"aps:{sport}:games:{date}", max_age_hours,
+                        lambda: _get("games", base=base, date=date, timezone="UTC"))
+    return body.get("response") or [], hit
+
+
+def get_game_odds(sport: str, game_id: int, max_age_hours: float = 3.0) -> tuple[dict | None, bool]:
+    """Pre-match odds for one non-football game, all bookmakers (one request, cached)."""
+    base = SPORT_HOSTS[sport]
+    body, hit = _cached(f"aps:{sport}:odds:{game_id}", max_age_hours,
+                        lambda: _get("odds", base=base, game=game_id))
+    resp = body.get("response") or []
+    return (resp[0] if resp else None), hit
+
+
+def get_game(sport: str, game_id: int, max_age_hours: float = 0.25) -> dict | None:
+    """One non-football game by id (one request, cached); for grading outside the date window."""
+    base = SPORT_HOSTS[sport]
+    body, _ = _cached(f"aps:{sport}:game:{game_id}", max_age_hours, lambda: _get("games", base=base, id=game_id))
+    resp = body.get("response") or []
+    return resp[0] if resp else None
+
+
+def remaining_for(sport: str) -> str | None:
+    """'rem/limit' requests left today for a sport's API, if a request was made this run."""
+    h = limits_by_base.get(BASE_URL if sport == "football" else SPORT_HOSTS[sport], {})
+    rem, lim = h.get("x-ratelimit-requests-remaining"), h.get("x-ratelimit-requests-limit")
+    return f"{rem}/{lim}" if rem else None
 
 
 if __name__ == "__main__":

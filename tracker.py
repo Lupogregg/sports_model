@@ -216,37 +216,54 @@ def grade(now: str | None = None) -> str:
     stamp = db.now()
     graded = void = 0
 
-    # fixture-level predictions: APIfootball results, one request per date
-    by_date = defaultdict(list)
-    for r in af_rows:
-        by_date[r["kickoff"][:10]].append(r)
-    for day, items in sorted(by_date.items()):
-        events = {e["match_id"]: e for e in fb._get("get_events", **{"from": day, "to": day}, timezone="UTC")}
-        for r in items:
-            e = events.get(r["match_key"][3:])
-            if not e:
-                continue
-            status = e.get("match_status") or ""
-            sc = fb.final_score(e)
-            if sc:
-                o = dc.outcomes(*sc).get(r["market"])
-                con.execute("UPDATE predictions SET outcome=?, graded_at=? WHERE id=?", (o, stamp, r["id"]))
-                graded += 1
-            elif status in ("Postponed", "Cancelled", "Awarded", "Abandoned"):
-                con.execute("UPDATE predictions SET graded_at=?, note=? WHERE id=?",
-                            (stamp, f"void: {status}", r["id"]))
-                void += 1
+    errors = []
 
-    # daily picks: API-Sports results (90-minute score), one cached request per date
-    aps_rows = [r for r in rows if r["match_key"].startswith("aps:")]
-    if aps_rows:
+    def af_block():
+        nonlocal graded, void
+        # fixture-level predictions: APIfootball results, one request per date
+        by_date = defaultdict(list)
+        for r in af_rows:
+            by_date[r["kickoff"][:10]].append(r)
+        for day, items in sorted(by_date.items()):
+            events = {e["match_id"]: e for e in fb._get("get_events", **{"from": day, "to": day}, timezone="UTC")}
+            for r in items:
+                e = events.get(r["match_key"][3:])
+                if not e:
+                    continue
+                status = e.get("match_status") or ""
+                sc = fb.final_score(e)
+                if sc:
+                    o = dc.outcomes(*sc).get(r["market"])
+                    con.execute("UPDATE predictions SET outcome=?, graded_at=? WHERE id=?", (o, stamp, r["id"]))
+                    graded += 1
+                elif status in ("Postponed", "Cancelled", "Awarded", "Abandoned"):
+                    con.execute("UPDATE predictions SET graded_at=?, note=? WHERE id=?",
+                                (stamp, f"void: {status}", r["id"]))
+                    void += 1
+
+    def aps_block():
+        nonlocal graded, void
+        aps_rows = [r for r in rows if r["match_key"].startswith("aps:")]
+        if not aps_rows:
+            return
         import api_sports_client as aps
         import daily_picks as dp
         by_day = defaultdict(list)
         for r in aps_rows:
             by_day[r["kickoff"][:10]].append(r)
         for day, items in sorted(by_day.items()):
-            fx = {str(f["fixture"]["id"]): f for f in aps.get_fixtures_by_date(day, max_age_hours=0.25)[0]}
+            try:
+                fx = {str(f["fixture"]["id"]): f for f in aps.get_fixtures_by_date(day, max_age_hours=0.25)[0]}
+            except aps.APISportsError:  # free plan: date outside yesterday..tomorrow
+                fx = {}
+                for fid in sorted({r["match_key"][4:] for r in items}):
+                    try:
+                        f = aps.get_fixture(int(fid))
+                    except aps.APISportsError as e:  # e.g. daily quota used up: rest wait for next run
+                        errors.append(f"API-Sports fixture {fid}: {e}")
+                        break
+                    if f:
+                        fx[fid] = f
             for r in items:
                 f = fx.get(r["match_key"][4:])
                 if not f:
@@ -265,47 +282,67 @@ def grade(now: str | None = None) -> str:
                                 (stamp, f" void: {st}", r["id"]))
                     void += 1
 
-    # picks: SGO results + closing prices
-    ids = sorted({r["match_key"][4:] for r in sgo_rows})
-    for k in range(0, len(ids), 25):
-        chunk = ids[k:k + 25]
-        odd_ids = sorted({r["market"] for r in sgo_rows if r["match_key"][4:] in chunk})
-        for e in sgo.get_events(event_ids=chunk, odd_ids=odd_ids, max_events=len(chunk)):
-            if not e.get("status", {}).get("ended"):
-                continue
-            for r in [x for x in sgo_rows if x["match_key"] == f"sgo:{e['eventID']}"]:
-                odd = (e.get("odds") or {}).get(r["market"]) or {}
-                line = None if r["line"] == db.NO_LINE else r["line"]
-                if odd.get("cancelled") or not odd:
-                    con.execute("UPDATE predictions SET graded_at=?, note=note||' void' WHERE id=?",
-                                (stamp, r["id"]))
-                    void += 1
+    def sgo_block():
+        nonlocal graded, void
+        # picks: SGO results + closing prices
+        ids = sorted({r["match_key"][4:] for r in sgo_rows})
+        for k in range(0, len(ids), 25):
+            chunk = ids[k:k + 25]
+            odd_ids = sorted({r["market"] for r in sgo_rows if r["match_key"][4:] in chunk})
+            for e in sgo.get_events(event_ids=chunk, odd_ids=odd_ids, max_events=len(chunk)):
+                if not e.get("status", {}).get("ended"):
                     continue
-                res = (e.get("results") or {}).get(odd.get("periodID") or "reg", {})
-                home = (res.get("home") or {}).get("points")
-                away = (res.get("away") or {}).get("points")
-                stat = odd.get("score")
-                if home is None or away is None:
-                    continue
-                profit = settle(odd.get("betTypeID"), odd.get("sideID"), line, home, away, stat, r["odds_dec"])
-                outcome = None if profit is None or profit == 0 else int(profit > 0)
-                bet = odd.get("betTypeID")
-                close_line = (odd.get("closeFairOverUnder") if bet == "ou"
-                              else odd.get("closeFairSpread") if bet == "sp" else None)
-                cf = sgo.american_to_decimal(odd.get("closeFairOdds"))
-                same = line is None or (close_line not in (None, "") and float(close_line) == line)
-                book_line = (odd.get("closeBookOverUnder") if bet == "ou"
-                             else odd.get("closeBookSpread") if bet == "sp" else None)
-                cb = sgo.american_to_decimal(odd.get("closeBookOdds"))
-                same_b = line is None or (book_line not in (None, "") and float(book_line) == line)
-                con.execute("UPDATE predictions SET outcome=?, profit=?, close_fair_prob=?, close_book_dec=?, "
-                            "graded_at=? WHERE id=?",
-                            (outcome, profit, (1 / cf) if cf and same else None,
-                             cb if cb and same_b else None, stamp, r["id"]))
-                graded += 1
+                for r in [x for x in sgo_rows if x["match_key"] == f"sgo:{e['eventID']}"]:
+                    odd = (e.get("odds") or {}).get(r["market"]) or {}
+                    line = None if r["line"] == db.NO_LINE else r["line"]
+                    if odd.get("cancelled") or not odd:
+                        con.execute("UPDATE predictions SET graded_at=?, note=note||' void' WHERE id=?",
+                                    (stamp, r["id"]))
+                        void += 1
+                        continue
+                    res = (e.get("results") or {}).get(odd.get("periodID") or "reg", {})
+                    home = (res.get("home") or {}).get("points")
+                    away = (res.get("away") or {}).get("points")
+                    stat = odd.get("score")
+                    if home is None or away is None:
+                        continue
+                    profit = settle(odd.get("betTypeID"), odd.get("sideID"), line, home, away, stat, r["odds_dec"])
+                    outcome = None if profit is None or profit == 0 else int(profit > 0)
+                    bet = odd.get("betTypeID")
+                    close_line = (odd.get("closeFairOverUnder") if bet == "ou"
+                                  else odd.get("closeFairSpread") if bet == "sp" else None)
+                    cf = sgo.american_to_decimal(odd.get("closeFairOdds"))
+                    same = line is None or (close_line not in (None, "") and float(close_line) == line)
+                    book_line = (odd.get("closeBookOverUnder") if bet == "ou"
+                                 else odd.get("closeBookSpread") if bet == "sp" else None)
+                    cb = sgo.american_to_decimal(odd.get("closeBookOdds"))
+                    same_b = line is None or (book_line not in (None, "") and float(book_line) == line)
+                    con.execute("UPDATE predictions SET outcome=?, profit=?, close_fair_prob=?, close_book_dec=?, "
+                                "graded_at=? WHERE id=?",
+                                (outcome, profit, (1 / cf) if cf and same else None,
+                                 cb if cb and same_b else None, stamp, r["id"]))
+                    graded += 1
+
+    # Each source is graded and committed on its own, so one failing API doesn't
+    # throw away the others' results.
+    acca_note: list[str] = []
+
+    def acca_block():  # accumulator legs (db.acca_legs), all sports
+        import acca
+        acca_note.append(acca.grade_legs())
+
+    for name, block in (("APIfootball", af_block), ("API-Sports", aps_block), ("SGO", sgo_block),
+                        ("Accumulator legs", acca_block)):
+        try:
+            block()
+            con.commit()
+        except Exception as e:  # report and continue with the next source
+            con.rollback()
+            errors.append(f"{name}: {e}")
     con.commit()
     left = con.execute("SELECT COUNT(*) FROM predictions WHERE graded_at IS NULL").fetchone()[0]
-    return f"Graded {graded}, void {void}; {left} predictions still waiting for results."
+    return (f"Graded {graded}, void {void}; {left} predictions still waiting for results."
+            + "".join(f"\n{n}" for n in acca_note) + "".join(f"\n  {e}" for e in errors))
 
 
 # --- reporting -----------------------------------------------------------------
@@ -419,6 +456,7 @@ def report(since: str | None = None) -> str:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows console default cp1252 lacks "→"
     args = sys.argv[1:]
     cmd = args[0] if args else "report"
     if cmd == "record":

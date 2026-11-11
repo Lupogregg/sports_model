@@ -554,5 +554,63 @@ def daily_picks(
     except aps.APISportsError as e:
         return str(e)
 
+
+@mcp.tool()
+def accumulator(
+    min_odds: float = 5.0,
+    max_odds: float = 7.0,
+    sports: str = "",
+    hours: float = 24.0,
+    max_requests_per_sport: int = 25,
+    min_prob_percent: float = 70.0,
+    max_prob_percent: float = 93.0,
+    max_legs: int = 10,
+    log: bool = True,
+) -> str:
+    """
+    Build one accumulator slip with total odds between min_odds and max_odds from
+    API-Sports odds across sports (football, basketball, hockey, handball,
+    volleyball, baseball, rugby), one leg per game, games in the next `hours`.
+
+    Each leg: median no-vig probability across books between min and max percent,
+    priced at the second-best bookmaker price (guards against stale outliers).
+    Legs are added in order of least probability lost per unit of odds.
+    Every outcome considered (50-97%) is logged for grading; see accumulator_report.
+
+    Each sport has its own API-Sports free quota (100 requests/day); this uses up
+    to `max_requests_per_sport` odds requests per sport (cached 3 h).
+
+    Args:
+        min_odds / max_odds: Target total odds range.
+        sports: Comma-separated list; empty = all of the above.
+        hours: Kickoff window from now.
+        max_requests_per_sport: New odds requests per sport.
+        min_prob_percent / max_prob_percent: Probability band per leg.
+        max_legs: Maximum legs on the slip.
+        log: Save scanned legs and the slip for grading.
+    """
+    import acca
+    return acca.find_acca(min_odds, max_odds, [s.strip().lower() for s in sports.split(",") if s.strip()] or None,
+                          hours, max_requests_per_sport, min_prob_percent / 100, max_prob_percent / 100,
+                          max_legs=max_legs, log=log)
+
+
+@mcp.tool()
+def accumulator_report(since: str | None = None, best_leg_only: bool = False) -> str:
+    """
+    How logged accumulator legs actually did: predicted vs actual hit rate, z-score
+    and flat-stake ROI by sport, market family, probability band, number of books,
+    Pinnacle vs median, book spread, movement between scans, league tier, and
+    whether the tool picked the leg; plus slips won/lost. Grade first with
+    grade_predictions (it also grades accumulator legs).
+
+    Args:
+        since: Only games kicking off on/after this date (YYYY-MM-DD).
+        best_leg_only: Only each game's best leg (what the slip chooses from).
+    """
+    import acca
+    return acca.report(since, all_legs=not best_leg_only)
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

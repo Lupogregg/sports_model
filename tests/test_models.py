@@ -161,3 +161,72 @@ class DailyPicksTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccaTests(unittest.TestCase):
+    def test_generic_quotes_pairs_markets(self):
+        import acca
+        bk = {"name": "X", "bets": [
+            {"name": "Home/Away", "values": [{"value": "Home", "odd": "3.35"}, {"value": "Away", "odd": "1.34"}]},
+            {"name": "Over/Under", "values": [{"value": "Over 213.5", "odd": "1.90"}, {"value": "Under 213.5", "odd": "1.90"},
+                                              {"value": "Over 214", "odd": "1.95"}, {"value": "Under 214", "odd": "1.85"}]},
+            {"name": "Asian Handicap", "values": [{"value": "Home +5.5", "odd": "1.80"}, {"value": "Away -5.5", "odd": "2.00"},
+                                                  {"value": "Home -3", "odd": "1.9"}]}]}
+        q = acca.generic_quotes(bk, "basketball")
+        self.assertAlmostEqual(q[("ha", "home")]["fair"] + q[("ha", "away")]["fair"], 1, places=6)
+        self.assertIn("incl. OT", q[("ha", "away")]["label"])
+        self.assertAlmostEqual(q[("Over/Under", "over", 213.5)]["fair"], 0.5, places=6)
+        self.assertNotIn(("Over/Under", "over", 214.0), q)  # whole lines can push
+        self.assertFalse(any(k[0] == "ah" for k in q))  # handicap data unreliable
+
+    def test_consensus_uses_second_best_price(self):
+        import acca
+        mk = lambda name, h, a: {"name": name, "bets": [{"name": "Home/Away", "values": [
+            {"value": "Home", "odd": h}, {"value": "Away", "odd": a}]}]}
+        entry = {"bookmakers": [mk("A", "1.30", "3.5"), mk("B", "1.32", "3.4"), mk("C", "1.60", "2.4")]}
+        home = next(c for c in acca.consensus(entry, "hockey") if c["label"].startswith("{home}"))
+        self.assertEqual((home["best"], home["book"], home["price"]), (1.60, "C", 1.32))
+
+    def test_build_slip_hits_range(self):
+        import acca
+        legs = [{"fair": 0.80, "price": 1.30}, {"fair": 0.75, "price": 1.40}, {"fair": 0.70, "price": 1.45},
+                {"fair": 0.85, "price": 1.20}, {"fair": 0.72, "price": 1.50}, {"fair": 0.78, "price": 1.35},
+                {"fair": 0.74, "price": 1.40}]
+        slip = acca.build_slip(legs, 5, 7)
+        odds = 1.0
+        for l in slip:
+            odds *= l["price"]
+        self.assertTrue(5 <= odds <= 7, odds)
+        self.assertEqual(len(acca.build_slip(legs, 5, 7, max_legs=2)), 2)
+
+
+class AccaSettleTests(unittest.TestCase):
+    def test_scores_per_sport(self):
+        import acca
+        hockey = {"scores": {"home": 2, "away": 3},
+                  "periods": {"first": "0-1", "second": "1-0", "third": "1-1", "overtime": "0-0", "penalties": "1-2"}}
+        sc = acca.scores("hockey", hockey)
+        self.assertEqual((sc["final"], sc["reg"]), ((2, 3), (2, 2)))
+        self.assertEqual(acca.settle_leg("hockey", ["3w", "home"], sc), 0)   # Zemgale: lost in regulation
+        self.assertEqual(acca.settle_leg("hockey", ["dc", "1X"], sc), 1)
+        self.assertEqual(acca.settle_leg("hockey", ["ha", "away"], sc), 1)
+        bb = {"scores": {"home": {"over_time": 10, "total": 110}, "away": {"over_time": 5, "total": 105}}}
+        sc = acca.scores("basketball", bb)
+        self.assertEqual(sc["reg"], (100, 100))
+        self.assertEqual(acca.settle_leg("basketball", ["Over/Under", "over", 214.5], sc), 1)
+        vb = {"scores": {"home": 0, "away": 3}, "periods": {"first": {"home": 19, "away": 25},
+              "second": {"home": 23, "away": 25}, "third": {"home": 20, "away": 25}, "fourth": {"home": None, "away": None}}}
+        sc = acca.scores("volleyball", vb)
+        self.assertEqual(acca.settle_leg("volleyball", ["Over/Under", "under", 3.5], sc), 1)       # 3 sets
+        self.assertEqual(acca.settle_leg("volleyball", ["Total - Home", "over", 60.5], sc), 1)     # 62 points
+        fb = {"fixture": {}, "score": {"fulltime": {"home": 2, "away": 0}}}
+        sc = acca.scores("football", fb)
+        self.assertEqual(acca.settle_leg("football", ["match_over", 2.5], sc), 0)                 # Ibiza leg
+        self.assertIsNone(acca.settle_leg("football", ["dnb_home", None], acca.scores("football",
+                          {"score": {"fulltime": {"home": 1, "away": 1}}})))
+
+    def test_family(self):
+        import acca
+        self.assertEqual(acca.family("football", ("away_over", 0.5)), "team total over")
+        self.assertEqual(acca.family("hockey", ("3w", "home")), "win (regulation)")
+        self.assertEqual(acca.family("basketball", ("Over/Under", "under", 210.5)), "total under")
