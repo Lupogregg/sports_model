@@ -230,3 +230,55 @@ class AccaSettleTests(unittest.TestCase):
         self.assertEqual(acca.family("football", ("away_over", 0.5)), "team total over")
         self.assertEqual(acca.family("hockey", ("3w", "home")), "win (regulation)")
         self.assertEqual(acca.family("basketball", ("Over/Under", "under", 210.5)), "total under")
+
+
+class AccaStatTests(unittest.TestCase):
+    BK = {"name": "Bet365", "bets": [
+        {"id": 45, "name": "Corners Over Under", "values": [
+            {"value": "Over 9", "odd": "1.80"}, {"value": "Under 9", "odd": "2.00"},
+            {"value": "Over 9.5", "odd": "2.00"}, {"value": "Under 9.5", "odd": "1.73"}]},
+        {"id": 57, "name": "Home Corners Over/Under", "values": [
+            {"value": "Over 4.5", "odd": "2.00"}, {"value": "Under 4.5", "odd": "1.73"}]},
+        {"id": 55, "name": "Corners 1x2", "values": [
+            {"value": "Home", "odd": "1.91"}, {"value": "Draw", "odd": "8.00"}, {"value": "Away", "odd": "2.10"}]},
+        {"id": 211, "name": "Total Shots", "values": [
+            {"value": "Over 27.5", "odd": "1.83"}, {"value": "Under 27.5", "odd": "1.83"}]}]}
+
+    def test_stat_quotes(self):
+        import acca
+        q = acca.stat_quotes(self.BK)
+        self.assertNotIn(("corners_match_over", 9.0), q)  # whole lines can push
+        o, u = q[("corners_match_over", 9.5)], q[("corners_match_under", 9.5)]
+        self.assertAlmostEqual(o["fair"] + u["fair"], 1, places=6)
+        self.assertEqual(o["label"], "Total corners over 9.5")
+        self.assertEqual(q[("corners_home_under", 4.5)]["label"], "{home} corners under 4.5")
+        p = [q[(f"corners_1x2_{s}", None)]["fair"] for s in ("home", "draw", "away")]
+        self.assertAlmostEqual(sum(p), 1, places=6)
+        self.assertAlmostEqual(q[("shots_match_over", 27.5)]["fair"], 0.5, places=6)
+        self.assertEqual(acca.family("football", ("corners_home_under", 4.5)), "corners team total under")
+        self.assertEqual(acca.family("football", ("sot_1x2_draw", None)), "shots on target 1x2 draw")
+        self.assertEqual(acca.family("football", ("match_over", 2.5)), "total over")
+
+    def test_single_book_stat_logged_not_main(self):
+        import acca
+        c = {tuple(x["key"]): x for x in acca.consensus({"bookmakers": [self.BK]}, "football")}
+        shots = c[("shots_match_over", 27.5)]
+        self.assertEqual((shots["n_books"], shots["price"]), (1, 1.83))
+
+    def test_match_stats_and_settle(self):
+        import acca
+        fx = {"teams": {"home": {"id": 798}, "away": {"id": 713}}, "score": {"fulltime": {"home": 1, "away": 1}}}
+        st = lambda tid, c, s, g: {"team": {"id": tid}, "statistics": [
+            {"type": "Corner Kicks", "value": c}, {"type": "Total Shots", "value": s}, {"type": "Shots on Goal", "value": g}]}
+        resp = [st(713, 3, 14, 4), st(798, 8, 16, 7)]  # away listed first: must be swapped
+        stats = acca.match_stats(fx, resp)
+        self.assertEqual(stats, {"corners": (8, 3), "shots": (16, 14), "sot": (7, 4)})
+        sc = {**acca.scores("football", fx), "stats": stats}
+        self.assertEqual(acca.settle_leg("football", ["corners_match_over", 10.5], sc), 1)   # 11
+        self.assertEqual(acca.settle_leg("football", ["corners_away_under", 3.5], sc), 1)
+        self.assertEqual(acca.settle_leg("football", ["shots_match_under", 27.5], sc), 0)    # 30
+        self.assertEqual(acca.settle_leg("football", ["sot_1x2_home", None], sc), 1)
+        self.assertEqual(acca.settle_leg("football", ["corners_1x2_draw", None], sc), 0)
+        self.assertIsNone(acca.settle_leg("football", ["corners_match_over", 9.5], acca.scores("football", fx)))
+        self.assertEqual(acca.match_stats(fx, [st(798, None, 16, 7), st(713, 3, 14, 4)]),
+                         {"shots": (16, 14), "sot": (7, 4)})

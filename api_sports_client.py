@@ -183,6 +183,23 @@ def get_fixture_odds(fixture_id: int, max_age_hours: float = 3.0) -> tuple[dict 
     return (resp[0] if resp else None), hit
 
 
+def get_fixture_statistics(fixture_id: int) -> list[dict]:
+    """Team match statistics for a finished fixture (one request; cached for good once
+    non-empty). Each item: {"team": {"id", "name"}, "statistics": [{"type", "value"}]} with
+    types such as "Corner Kicks", "Total Shots", "Shots on Goal". Works on the free plan
+    (verified Nov 2026). An empty response (minor league / not yet published) is not
+    cached, so a later run retries."""
+    import db
+    key = f"aps:stats:{fixture_id}"
+    body, hit = _cached(key, 24 * 365, lambda: _get("fixtures/statistics", fixture=fixture_id))
+    resp = body.get("response") or []
+    if not resp and not hit:
+        con = db.connect()
+        con.execute("DELETE FROM api_cache WHERE key=?", (key,))
+        con.commit()
+    return resp
+
+
 def remaining_today() -> str:
     lim = last_limits.get("x-ratelimit-requests-limit")
     rem = last_limits.get("x-ratelimit-requests-remaining")

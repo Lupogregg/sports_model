@@ -26,7 +26,11 @@ number of books, Pinnacle's view, book spread, movement and league tier.
 
 Markets: Home/Away, 3Way Result + Double Chance, Over/Under, Total - Home/Away
 (.5 lines only, so no pushes). No Asian Handicap: its signs are inconsistent
-across books on API-Sports. Football uses daily_picks' markets.
+across books on API-Sports. Football uses daily_picks' markets plus match-statistic
+markets: corners (total, per team, 1x2) and shots / shots on target (total, 1x2).
+Those are logged and graded (via fixtures/statistics, one request per game) but kept
+off slips (SLIP_STATS) until the report shows how they price; shots come from Bet365
+only, so they are logged from a single book.
 
 CLI:
   python acca.py [LO-HI] [--sports football,basketball] [--hours 24] [--no-log]
@@ -133,8 +137,54 @@ def generic_quotes(bookmaker: dict, sport: str) -> dict[tuple, dict]:
     return out
 
 
+# Football match-statistic markets (API-Sports bet ids). Keys: (f"{stat}_{who}_{side}", line)
+# for .5-line over/unders, (f"{stat}_1x2_{side}", None) for "which team has more".
+# Corners: ~1/3 of fixtures, 5-6 books (Bet365, Betano, 1xBet, Marathonbet, Pinnacle).
+# Shots: Bet365 only, bigger leagues; logged from one book, so treat as thin.
+STAT_OU = {45: ("corners", "match"), 57: ("corners", "home"), 58: ("corners", "away"),
+           211: ("shots", "match"), 87: ("sot", "match")}
+STAT_1X2 = {55: "corners", 340: "shots", 176: "sot"}
+STAT_TYPES = {"corners": "Corner Kicks", "shots": "Total Shots", "sot": "Shots on Goal"}
+STAT_WORDS = {"corners": "corners", "shots": "shots", "sot": "shots on target"}
+STAT_MARKETS = {"corners": "Corners", "shots": "Total Shots", "sot": "Shots on Target"}
+STAT_MIN_BOOKS = 1   # log stat markets from fewer books than goals (the report splits by books)
+SLIP_STATS = False   # stat markets are logged and graded but not put on slips until proven
+
+
+def stat_kind(key) -> str | None:
+    """'corners' / 'shots' / 'sot' for a football stat-market key, else None."""
+    k0 = key[0] if isinstance(key, (list, tuple)) else key
+    s = str(k0).split("_")[0]
+    return s if s in STAT_TYPES else None
+
+
+def stat_quotes(bookmaker: dict) -> dict[tuple, dict]:
+    """One bookmaker's corners / shots / shots-on-target quotes (no-vig, power method)."""
+    bets = {b.get("id"): b.get("values") or [] for b in bookmaker.get("bets") or []}
+    out: dict[tuple, dict] = {}
+    for bet_id, (stat, who) in STAT_OU.items():
+        subject = {"match": "Total", "home": "{home}", "away": "{away}"}[who]
+        market = STAT_MARKETS[stat] + ("" if who == "match" else f" - {who.title()}")
+        for line, p in dp._pairs_by_line(bets.get(bet_id, [])).items():
+            if p.get("over") and p.get("under"):
+                for side, a, b in (("over", p["over"], p["under"]), ("under", p["under"], p["over"])):
+                    out[(f"{stat}_{who}_{side}", line)] = {
+                        "fair": sgo.devig_pair(a, b), "price": a, "market": market,
+                        "label": f"{subject} {STAT_WORDS[stat]} {side} {line:g}"}
+    for bet_id, stat in STAT_1X2.items():
+        v = {x.get("value"): _f(x.get("odd")) for x in bets.get(bet_id, [])}
+        if all(v.get(k) for k in ("Home", "Draw", "Away")):
+            probs = sgo.devig_multi([v["Home"], v["Draw"], v["Away"]])
+            for side, name, fair, lbl in (("home", "Home", probs[0], "{home} more " + STAT_WORDS[stat]),
+                                          ("draw", "Draw", probs[1], "Level on " + STAT_WORDS[stat]),
+                                          ("away", "Away", probs[2], "{away} more " + STAT_WORDS[stat])):
+                out[(f"{stat}_1x2_{side}", None)] = {"fair": fair, "price": v[name], "label": lbl,
+                                                    "market": STAT_MARKETS[stat] + " 1x2"}
+    return out
+
+
 def football_quotes(bookmaker: dict, sport: str = "football") -> dict[tuple, dict]:
-    """daily_picks.book_quotes in the generic shape; keys are (market, line)."""
+    """daily_picks.book_quotes plus stat_quotes in the generic shape; keys are (market, line)."""
     names = {"home_win": "Match Winner", "away_win": "Match Winner", "draw": "Match Winner",
              "dc_1X": "Double Chance", "dc_X2": "Double Chance", "dc_12": "Double Chance",
              "dnb_home": "Home/Away (draw no bet)", "dnb_away": "Home/Away (draw no bet)",
@@ -145,12 +195,19 @@ def football_quotes(bookmaker: dict, sport: str = "football") -> dict[tuple, dic
         market = names.get(m) or {"match": "Goals Over/Under", "home": "Total - Home",
                                   "away": "Total - Away"}[m.split("_")[0]]
         out[(m, line)] = {"fair": q["fair"], "price": q["price"], "label": lbl, "market": market}
+    out.update(stat_quotes(bookmaker))
     return out
 
 
 def family(sport: str, key: tuple) -> str:
     """Coarse market family for the report."""
     k0 = key[0]
+    if sport == "football" and stat_kind(key):
+        stat, who, side = k0.split("_")
+        w = STAT_WORDS[stat]
+        if who == "1x2":
+            return f"{w} 1x2" + (" draw" if side == "draw" else "")
+        return f"{w} {'total' if who == 'match' else 'team total'} {side}"
     if sport == "football":
         if k0 in ("home_win", "away_win"):
             return "win (90 min)"
@@ -188,11 +245,15 @@ def consensus(entry: dict, sport: str, min_books: int = 3) -> list[dict]:
                 e["pinnacle"] = q["fair"]
     out = []
     for key, e in per.items():
-        if len(e["fairs"]) < min_books or len(e["prices"]) < 2:
+        stat = sport == "football" and stat_kind(key)
+        if stat:  # thin markets: log from fewer books; price is the best when only one book quotes
+            if len(e["fairs"]) < min(min_books, STAT_MIN_BOOKS) or not e["prices"]:
+                continue
+        elif len(e["fairs"]) < min_books or len(e["prices"]) < 2:
             continue
         ranked = sorted(e["prices"], reverse=True)
         out.append({"key": key, "fair": statistics.median(e["fairs"]), "best": ranked[0][0],
-                    "book": ranked[0][1], "price": ranked[1][0], "n_books": len(e["fairs"]),
+                    "book": ranked[0][1], "price": ranked[min(1, len(ranked) - 1)][0], "n_books": len(e["fairs"]),
                     "label": e["label"], "market": e["market"], "pinnacle": e["pinnacle"],
                     "spread": max(e["fairs"]) - min(e["fairs"])})
     return out
@@ -270,6 +331,8 @@ def candidates(sport: str, hours: float = 24, max_requests: int = 25, min_prob: 
                    "pick": q["label"].format(home=g["home"], away=g["away"])}
             if LOG_MIN <= q["fair"] <= LOG_MAX:
                 logged.append(leg)
+            if sport == "football" and stat_kind(q["key"]) and (not SLIP_STATS or q["n_books"] < min_books):
+                continue
             if (min_prob <= q["fair"] <= max_prob and q["price"] >= min_price
                     and q["fair"] * q["price"] - 1 <= max_ev):
                 if best is None or leg_cost(q["fair"], q["price"]) < leg_cost(best["fair"], best["price"]):
@@ -435,6 +498,16 @@ def scores(sport: str, g: dict) -> dict | None:
 def settle_leg(sport: str, key: list, sc: dict) -> int | None:
     """1 won, 0 lost, None push / not gradable."""
     k0 = key[0]
+    if sport == "football" and stat_kind(key):
+        pair = (sc.get("stats") or {}).get(stat_kind(key))
+        if not pair:
+            return None
+        h, a = pair
+        _, who, side = k0.split("_")
+        if who == "1x2":
+            return int({"home": h > a, "draw": h == a, "away": a > h}[side])
+        stat = {"match": h + a, "home": h, "away": a}[who]
+        return int(stat > key[1] if side == "over" else stat < key[1])
     if sport == "football":
         hg, ag = sc["final"]
         profit = dp.settle(k0, key[1], hg, ag, 2.0)
@@ -458,10 +531,32 @@ def settle_leg(sport: str, key: list, sc: dict) -> int | None:
     return int(stat > line if side == "over" else stat < line)
 
 
-def grade_legs(max_id_lookups: int = 15) -> str:
+def match_stats(fixture: dict, resp: list[dict]) -> dict[str, tuple[int, int]]:
+    """fixtures/statistics response -> {'corners': (h, a), 'shots': ..., 'sot': ...}, matched
+    to home/away by team id (falls back to response order). Missing values are left out."""
+    if len(resp) != 2:
+        return {}
+    home_id = ((fixture.get("teams") or {}).get("home") or {}).get("id")
+    if home_id is not None and resp[1].get("team", {}).get("id") == home_id:
+        resp = [resp[1], resp[0]]
+    vals = [{s.get("type"): s.get("value") for s in t.get("statistics") or []} for t in resp]
+    out = {}
+    for stat, name in STAT_TYPES.items():
+        try:
+            out[stat] = (int(vals[0][name]), int(vals[1][name]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+def grade_legs(max_id_lookups: int = 15, max_stat_lookups: int = 25, stats_wait_days: float = 1) -> str:
     """Settle logged legs whose games kicked off > 4 h ago. One games-by-date request per
     sport and date; dates outside the free plan's yesterday..tomorrow window fall back to
-    one request per game, at most `max_id_lookups` per run."""
+    one request per game, at most `max_id_lookups` per run.
+
+    Football corner/shot legs also need fixtures/statistics: one request per game (cached
+    once published), at most `max_stat_lookups` per run. Games whose statistics are still
+    missing `stats_wait_days` after kickoff are voided ("void: no stats")."""
     con = db.connect()
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = con.execute("SELECT * FROM acca_legs WHERE graded_at IS NULL AND kickoff < ?", (cutoff,)).fetchall()
@@ -469,8 +564,29 @@ def grade_legs(max_id_lookups: int = 15) -> str:
     for r in rows:
         by[(r["sport"], r["kickoff"][:10])].append(r)
     stamp = db.now()
-    graded = void = lookups = 0
+    graded = void = lookups = stat_lookups = 0
     errors = []
+    stats_cache: dict[int, dict | None] = {}
+    stats_blocked = False
+    stats_cutoff = (datetime.now(timezone.utc) - timedelta(days=stats_wait_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def stats_for(gid: int, g: dict) -> dict | None:
+        """Parsed stats, {} if published-but-empty, None if not fetched (cap or error)."""
+        nonlocal stat_lookups, stats_blocked
+        if gid in stats_cache:
+            return stats_cache[gid]
+        cached = db.connect().execute("SELECT 1 FROM api_cache WHERE key=?", (f"aps:stats:{gid}",)).fetchone()
+        if not cached and (stats_blocked or stat_lookups >= max_stat_lookups):
+            return None
+        try:
+            resp = aps.get_fixture_statistics(gid)
+        except aps.APISportsError as e:
+            errors.append(f"stats {gid}: {e}")
+            stats_blocked = True
+            return None
+        stat_lookups += 0 if cached else 1
+        stats_cache[gid] = match_stats(g, resp)
+        return stats_cache[gid]
     for (sport, day), items in sorted(by.items()):
         try:
             raw = aps.get_fixtures_by_date(day, 0.25)[0] if sport == "football" else \
@@ -503,14 +619,28 @@ def grade_legs(max_id_lookups: int = 15) -> str:
             sc = scores(sport, g)
             if not sc:
                 continue
-            o = settle_leg(sport, json.loads(r["sel"]), sc)
+            key = json.loads(r["sel"])
+            if sport == "football" and stat_kind(key):
+                st_ = stats_for(r["game_id"], g)
+                if st_ is None:
+                    continue  # not fetched this run (cap reached or request failed)
+                if stat_kind(key) not in st_:
+                    if r["kickoff"] < stats_cutoff:
+                        con.execute("UPDATE acca_legs SET graded_at=?, note=? WHERE id=?",
+                                    (stamp, "void: no stats", r["id"]))
+                        void += 1
+                    continue
+                sc = {**sc, "stats": st_}
+            o = settle_leg(sport, key, sc)
             con.execute("UPDATE acca_legs SET outcome=?, graded_at=?, note=? WHERE id=?",
                         (o, stamp, "" if o is not None else "push", r["id"]))
             graded += 1
         con.commit()
     left = con.execute("SELECT COUNT(*) FROM acca_legs WHERE graded_at IS NULL").fetchone()[0]
     return (f"Accumulator legs: graded {graded}, void {void}; {left} waiting"
-            + (f" ({lookups} by-id lookups)" if lookups else "") + "".join(f"\n  {e}" for e in errors))
+            + (f" ({lookups} by-id lookups)" if lookups else "")
+            + (f"; {stat_lookups} match-statistics requests" if stat_lookups else "")
+            + "".join(f"\n  {e}" for e in errors))
 
 
 # --- report ---------------------------------------------------------------------------
@@ -529,9 +659,11 @@ def _bucket(r: dict) -> dict[str, str]:
     mv = ("one scan" if r["scans"] < 2 else "shortened >=2pp" if move >= 0.02
           else "drifted >=2pp" if move <= -0.02 else "steady")
     n = r["n_books"]
+    kind = stat_kind(json.loads(r["sel"])) if r["sport"] == "football" else None
+    group = (STAT_WORDS[kind] if kind else "goals & result") if r["sport"] == "football" else "other sports"
     return {
-        "sport": r["sport"], "market family": r["family"], "probability band": band,
-        "books": "3-4 books" if n <= 4 else "5-7 books" if n <= 7 else "8+ books",
+        "sport": r["sport"], "market group": group, "market family": r["family"], "probability band": band,
+        "books": "1-2 books" if n <= 2 else "3-4 books" if n <= 4 else "5-7 books" if n <= 7 else "8+ books",
         "Pinnacle vs median": pin,
         "book spread": "<4pp" if r["spread"] < 0.04 else "4-8pp" if r["spread"] < 0.08 else ">8pp",
         "movement between scans": mv,
