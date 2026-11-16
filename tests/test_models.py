@@ -318,3 +318,64 @@ class ParlayClientTests(unittest.TestCase):
         self.assertEqual([b["name"] for b in merged["bookmakers"]], ["Bet365", "Pinnacle"])
         self.assertIs(pa.find_event([self.EVENT], "Arsenal FC", "Chelsea", "2026-11-21T15:00:00+00:00"), self.EVENT)
         self.assertIsNone(pa.find_event([self.EVENT], "Arsenal", "Chelsea", "2026-11-22T15:00:00+00:00"))
+
+
+class FootballDataEloTests(unittest.TestCase):
+    CSV = ("Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR,PSCH,PSCD,PSCA,PC>2.5,PC<2.5,AvgCH,AvgCD,AvgCA\n"
+           "E0,15/08/2025,20:00,Liverpool,Bournemouth,4,2,H,1.30,6.0,10.0,1.45,2.85,1.28,5.8,9.5\n"
+           "E0,16/08/25,15:00,Wolves,Man City,0,4,A,,,,,,6.2,4.6,1.5\n")
+
+    def test_parse_closing_prices(self):
+        import football_data as fd
+        rows = fd.parse(self.CSV, "EPL", "2526")
+        self.assertEqual([r["date"] for r in rows], ["2025-08-15", "2025-08-16"])
+        a, b = rows
+        self.assertEqual(a["close_src"], "pinnacle")
+        self.assertAlmostEqual(a["close"]["home_win"] + a["close"]["draw"] + a["close"]["away_win"], 1, places=6)
+        self.assertLess(a["close"]["home_win"], 1 / 1.30)  # margin removed
+        self.assertIn("match_over_2.5", a["close"])
+        self.assertEqual(b["close_src"], "average")      # Pinnacle missing -> market average
+        self.assertNotIn("match_over_2.5", b["close"])
+
+    def test_elo_draw_moves_ratings_and_probs_sum(self):
+        import elo
+        r = elo.Elo()
+        r.diff("A", "B", "2122")
+        r.update("A", "B", 1, 1)  # home side expected to win -> a draw costs it rating
+        self.assertLess(r.ratings["A"], elo.START)
+        self.assertAlmostEqual(r.ratings["A"] + r.ratings["B"], 2 * elo.START)
+        r.diff("C", "D", "2223")  # promoted side in a later season starts low
+        self.assertLessEqual(r.ratings["C"], elo.START)
+        p = elo.OrderedLogit().predict(150)
+        self.assertAlmostEqual(sum(p.values()), 1, places=9)
+        self.assertGreater(p["home_win"], elo.OrderedLogit().predict(0)["home_win"])
+
+    def test_ordered_logit_fit_recovers_rates(self):
+        import elo
+        rng = np.random.default_rng(0)
+        true = elo.OrderedLogit(c1=-0.9, c2=0.4, b=0.6)
+        pairs = []
+        for d in rng.normal(0, 150, 4000):
+            p = true.predict(d)
+            pairs.append((d, int(rng.choice([0, 1, 2], p=[p["away_win"], p["draw"], p["home_win"]]))))
+        fit = elo.OrderedLogit().fit(pairs)
+        self.assertAlmostEqual(fit.b, 0.6, delta=0.06)
+        self.assertAlmostEqual(fit.c2 - fit.c1, 1.3, delta=0.1)
+
+
+class PolymarketTests(unittest.TestCase):
+    def test_probs_and_gap_report(self):
+        import parlay_client as pa
+        ev = {"home_team": "Chelsea", "away_team": "Leeds", "bookmakers": [{"key": "polymarket", "markets": [
+            {"key": "h2h", "outcomes": [{"name": "Chelsea", "price": 1.926}, {"name": "Leeds", "price": 4.17},
+                                        {"name": "Draw", "price": 3.85}]}]}]}
+        p = pa.polymarket_probs(ev)
+        self.assertAlmostEqual(sum(p.values()), 1, places=6)
+        self.assertGreater(p["home_win"], p["draw"])
+        self.assertEqual(pa.to_aps_bookmakers(ev), [])  # excluded from the consensus
+        by_match = {(f"aps:{i}", "home_win"): {"polymarket": {"prob": 0.5 + (0.05 if i % 2 else -0.05)},
+                                               "bk_consensus": {"prob": 0.5, "outcome": i % 2}}
+                    for i in range(40)}
+        txt = tracker.polymarket_gap(by_match)
+        self.assertIn("slope", txt)
+        self.assertIn("do not use", txt)  # n < GAP_MIN_N

@@ -183,7 +183,7 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
             and datetime.fromisoformat(f["fixture"]["date"]) > now + timedelta(minutes=10)]
     todo.sort(key=lambda f: f["fixture"]["date"])
 
-    spent, skipped, no_odds, pa_books = 0, 0, 0, 0
+    spent, skipped, no_odds, pa_books, poly_rows = 0, 0, 0, 0, 0
     candidates = []
     dc_cache: dict = {}
     for f in todo:
@@ -198,6 +198,10 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
             spent += 0 if hit else 1
         entry, n_pa = pa.augment(entry, league, home, away, f["fixture"]["date"])
         pa_books += n_pa
+        if record and pa.enabled():
+            con = db.connect()
+            poly_rows += pa.log_polymarket(con, f"aps:{fid}", league, home, away, f["fixture"]["date"], entry)
+            con.commit()
         if not entry:
             if capped:
                 skipped += 1
@@ -244,7 +248,8 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
                f"({spent} new odds requests; {no_odds} without odds"
                + (f"; {skipped} skipped: request cap {max_requests}" if skipped else "") + ")")
     if pa.enabled():
-        out.append(f"ParlayAPI added {pa_books} book quotes. {pa.usage_summary()}")
+        out.append(f"ParlayAPI added {pa_books} book quotes; Polymarket logged for {poly_rows // 6} fixtures. "
+                   f"{pa.usage_summary()}")
     if unknown:
         out.append(f"Unknown league keys ignored: {', '.join(unknown)}")
     dropped = len(candidates) - len(kept)

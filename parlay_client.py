@@ -30,8 +30,11 @@ MARKETS = ("h2h", "totals")
 # Pinnacle's public feed ~15 min late; fine for pre-match fair prices.
 # pinnacle_delayed must be requested alone (400 DELAYED_FEED_MUST_BE_ALONE), so it
 # would cost a second call per league; it is not in this list.
-BOOKS = ("pinnacle", "bet365", "unibet", "betonline", "superbet",
+# polymarket is fetched for logging/grading only, never put into the consensus
+# (see EXCLUDE). Live "pinnacle" returned nothing (16 Nov 2026), so it is not listed.
+BOOKS = ("polymarket", "bet365", "unibet", "betonline", "superbet",
          "tenbet", "draftkings", "fanduel", "betmgm", "caesars")
+EXCLUDE = {"polymarket"}   # books kept out of to_aps_bookmakers (unproven signal)
 TITLES = {"pinnacle": "Pinnacle", "pinnacle_delayed": "Pinnacle", "bet365": "Bet365",
           "unibet": "Unibet", "betonline": "BetOnline", "superbet": "Superbet", "tenbet": "10Bet",
           "draftkings": "DraftKings", "fanduel": "FanDuel", "betmgm": "BetMGM"}
@@ -190,7 +193,7 @@ def get_league_odds(league: str, max_age_hours: float = 6.0, markets=MARKETS) ->
     if not sport or not enabled():
         return None
     cost = len(markets)
-    key = f"pa:odds:{sport}:{','.join(markets)}"
+    key = f"pa:odds:{sport}:{','.join(markets)}:{','.join(BOOKS)}"
 
     def fetch():
         if not can_spend(cost):
@@ -246,6 +249,8 @@ def to_aps_bookmakers(event: dict, now: datetime | None = None) -> list[dict]:
         if not _fresh(bk, now):
             continue
         key = bk.get("key", "")
+        if key in EXCLUDE:
+            continue
         name = TITLES.get(key) or bk.get("title") or key
         if name in books and key == "pinnacle_delayed":
             continue
@@ -326,6 +331,64 @@ def augment(entry: dict | None, league: str, home: str, away: str, kickoff: str)
     before = len((entry or {}).get("bookmakers") or [])
     merged = merge(entry, to_aps_bookmakers(ev))
     return merged, len((merged or {}).get("bookmakers") or []) - before
+
+
+def polymarket_probs(event: dict) -> dict[str, float] | None:
+    """Polymarket's no-vig 1X2 for a ParlayAPI event (power de-vig), or None."""
+    import sgo_client as sgo
+
+    home, away = event.get("home_team"), event.get("away_team")
+    for bk in event.get("bookmakers") or []:
+        if bk.get("key") != "polymarket":
+            continue
+        for m in bk.get("markets") or []:
+            if m.get("key") not in ("h2h", "h2h_3_way"):
+                continue
+            vals = {}
+            for o in m.get("outcomes") or []:
+                n = o.get("name")
+                k = "home_win" if n == home else "away_win" if n == away else \
+                    "draw" if str(n).lower() in ("draw", "tie") else None
+                if k and o.get("price") and float(o["price"]) > 1:
+                    vals[k] = float(o["price"])
+            if len(vals) == 3:
+                keys = ["home_win", "draw", "away_win"]
+                return dict(zip(keys, sgo.devig_multi([vals[k] for k in keys])))
+    return None
+
+
+def log_polymarket(con, match_key: str, league: str, home: str, away: str, kickoff: str,
+                   entry: dict | None, min_books: int = 3) -> int:
+    """Record Polymarket's 1X2 (source 'polymarket') next to the bookmaker median no-vig
+    (source 'bk_consensus', Polymarket excluded) for one fixture. Returns rows written.
+
+    Uses only cached league odds (no credits). The gap is not used for picks until
+    tracker.report shows it predicts outcomes.
+    """
+    import daily_picks as dp
+    import db
+
+    try:
+        events = get_league_odds(league)
+    except ParlayAPIError:
+        return 0
+    ev = find_event(events or [], home, away, kickoff)
+    poly = polymarket_probs(ev) if ev else None
+    if not poly or not entry:
+        return 0
+    cons = dp.consensus(entry, min_books)
+    if not all((k, None) in cons for k in poly):
+        return 0
+    ko = datetime.fromisoformat(kickoff.replace("Z", "+00:00")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    n = 0
+    for k, p in poly.items():
+        c = cons[(k, None)]
+        db.upsert_prediction(con, source="polymarket", match_key=match_key, market=k, prob=p,
+                             league=league, kickoff=ko, home=home, away=away)
+        db.upsert_prediction(con, source="bk_consensus", match_key=match_key, market=k, prob=c["fair"],
+                             league=league, kickoff=ko, home=home, away=away, note=f"{c['n_books']} books")
+        n += 2
+    return n
 
 
 if __name__ == "__main__":

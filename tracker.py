@@ -272,8 +272,11 @@ def grade(now: str | None = None) -> str:
                 ft = (f.get("score") or {}).get("fulltime") or {}
                 if st in ("FT", "AET", "PEN") and ft.get("home") is not None:
                     line = None if r["line"] == db.NO_LINE else r["line"]
-                    profit = dp.settle(r["market"], line, ft["home"], ft["away"], r["odds_dec"])
-                    outcome = None if profit is None or profit == 0 else int(profit > 0)
+                    # probability-only rows (polymarket, bk_consensus) have no price: settle at
+                    # even money for the outcome and store no profit
+                    res = dp.settle(r["market"], line, ft["home"], ft["away"], r["odds_dec"] or 2.0)
+                    outcome = None if res is None or res == 0 else int(res > 0)
+                    profit = res if r["odds_dec"] else None
                     con.execute("UPDATE predictions SET outcome=?, profit=?, graded_at=? WHERE id=?",
                                 (outcome, profit, stamp, r["id"]))
                     graded += 1
@@ -352,6 +355,48 @@ def _ll(p: float, o: int) -> float:
     return -(o * math.log(p) + (1 - o) * math.log(1 - p))
 
 
+GAP_MIN_N = 300   # graded outcomes before the Polymarket gap may be used at all
+
+
+def polymarket_gap(by_match: dict) -> str:
+    """Does Polymarket's gap to the bookmaker consensus predict outcomes?
+
+    Regress (outcome - consensus prob) on (polymarket - consensus) across graded
+    1X2 outcomes. A slope reliably above 0 means the gap carries information the
+    books' price lacks; only then should picks use it (and only with n >= GAP_MIN_N).
+    """
+    pts = [(s["polymarket"]["prob"] - s["bk_consensus"]["prob"],
+            s["bk_consensus"]["prob"], s["polymarket"]["prob"], s["bk_consensus"]["outcome"])
+           for (_, mk), s in by_match.items() if "polymarket" in s and "bk_consensus" in s]
+    if not pts:
+        return "\nPolymarket gap: no graded fixtures yet."
+    lines = [f"\nPolymarket vs bookmaker consensus ({len(pts)} graded 1X2 outcomes):"]
+    for name, cond in (("Polymarket higher by >3pp", lambda g: g > 0.03),
+                       ("within 3pp", lambda g: -0.03 <= g <= 0.03),
+                       ("Polymarket lower by >3pp", lambda g: g < -0.03)):
+        b = [p for p in pts if cond(p[0])]
+        if b:
+            lines.append(f"  {name:26} n={len(b):4d} books {sum(p[1] for p in b) / len(b):.1%} "
+                         f"polymarket {sum(p[2] for p in b) / len(b):.1%} actual {sum(p[3] for p in b) / len(b):.1%}")
+    gaps = [p[0] for p in pts]
+    resid = [p[3] - p[1] for p in pts]
+    n = len(pts)
+    mg = sum(gaps) / n
+    sxx = sum((g - mg) ** 2 for g in gaps)
+    if n >= 30 and sxx > 0:
+        slope = sum((g - mg) * r for g, r in zip(gaps, resid)) / sxx
+        mr = sum(resid) / n
+        sse = sum((r - mr - slope * (g - mg)) ** 2 for g, r in zip(gaps, resid))
+        se = math.sqrt(sse / (n - 2) / sxx)
+        usable = n >= GAP_MIN_N and slope - 1.96 * se > 0
+        lines.append(f"  slope of (actual - books) on gap: {slope:+.2f} ± {1.96 * se:.2f} (95%); "
+                     + ("gap PREDICTS outcomes: may be used." if usable else
+                        f"not proven (needs n >= {GAP_MIN_N} and interval above 0): do not use."))
+    else:
+        lines.append(f"  too few for a test (need >= 30; use needs >= {GAP_MIN_N}).")
+    return "\n".join(lines)
+
+
 def report(since: str | None = None) -> str:
     con = db.connect()
     q = "SELECT * FROM predictions WHERE outcome IS NOT NULL"
@@ -402,6 +447,8 @@ def report(since: str | None = None) -> str:
         for (a, b), (n, ba, bb) in sorted(pairs.items()):
             if n >= 10:
                 out.append(f"  {a} {ba / n:.4f}  vs  {b} {bb / n:.4f}   (n={n})")
+
+    out.append(polymarket_gap(by_match))
 
     # calibration pooled per source
     out.append("\nCalibration (all markets pooled):")
