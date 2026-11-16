@@ -419,3 +419,18 @@ class TopSinglesTests(unittest.TestCase):
         pool = acca.single_pool(logged, 0.83, 0.93)
         self.assertEqual({c["fixture_id"] for c in pool},
                          {("basketball", 1), ("hockey", 2), ("football", 4), ("hockey", 7)})
+
+
+class SlipReplacementTests(unittest.TestCase):
+    def test_alt_from_other_game_within_gap(self):
+        import acca
+        from datetime import datetime, timezone
+
+        def leg(gid, fair, price):
+            return {"sport": "hockey", "game": {"id": gid, "kickoff": datetime(2026, 11, 17, tzinfo=timezone.utc)},
+                    "fair": fair, "price": price}
+        a, b = leg(1, 0.85, 1.15), leg(2, 0.84, 1.16)
+        legs = [a, b, leg(1, 0.86, 1.14), leg(3, 0.83, 1.18), leg(4, 0.85, 1.12), leg(5, 0.60, 1.60)]
+        alts = acca.slip_replacements([a, b], legs)
+        self.assertEqual(alts[id(a)]["game"]["id"], 3)   # cheaper by leg_cost than game 4; game 1 is on the slip
+        self.assertEqual(alts[id(b)]["game"]["id"], 4)   # game 3 already used

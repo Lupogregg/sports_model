@@ -277,6 +277,25 @@ def build_slip(legs: list[dict], lo: float, hi: float, max_legs: int = 10) -> li
     return slip
 
 
+def slip_replacements(slip: list[dict], legs: list[dict], max_gap: float = 0.03) -> dict[int, dict]:
+    """For each slip leg, a stand-in from another game (not on the slip) whose probability is
+    within max_gap, cheapest by leg_cost; each game used once. Keyed by id(leg)."""
+    used = {(l["sport"], l["game"]["id"]) for l in slip}
+    out: dict[int, dict] = {}
+    for leg in slip:
+        best = None
+        for c in legs:
+            g = (c["sport"], c["game"]["id"])
+            if g in used or abs(c["fair"] - leg["fair"]) > max_gap:
+                continue
+            if best is None or leg_cost(c["fair"], c["price"]) < leg_cost(best["fair"], best["price"]):
+                best = c
+        if best:
+            out[id(leg)] = best
+            used.add((best["sport"], best["game"]["id"]))
+    return out
+
+
 # --- scanning -------------------------------------------------------------------------
 
 def _norm_game(sport: str, g: dict) -> dict | None:
@@ -506,12 +525,19 @@ def find_acca(lo: float = 5.0, hi: float = 7.0, sports: list[str] | None = None,
     slip.sort(key=lambda l: l["game"]["kickoff"])
     out.append(f"{'KO UTC':11} {'Sport':10} {'League':22} {'Pick':52} {'Market':16} {'Odds':>5} {'Best':>5} "
                f"{'Book':11} {'Prob':>4}")
-    for l in slip:
+    alts = slip_replacements(slip, legs)
+
+    def leg_line(l: dict, tag: str = "") -> str:
         g = l["game"]
         lg = f"{g['league']} ({g['country']})" if g["country"] else g["league"]
-        pick = f"{l['pick']}  [{g['home']} v {g['away']}]"
-        out.append(f"{g['kickoff'].strftime('%d %H:%M'):11} {l['sport'][:10]:10} {lg[:22]:22} {pick[:52]:52} "
-                   f"{l['market'][:16]:16} {l['price']:5.2f} {l['best']:5.2f} {l['book'][:11]:11} {l['fair']:4.0%}")
+        pick = f"{tag}{l['pick']}  [{g['home']} v {g['away']}]"
+        return (f"{g['kickoff'].strftime('%d %H:%M'):11} {l['sport'][:10]:10} {lg[:22]:22} {pick[:52]:52} "
+                f"{l['market'][:16]:16} {l['price']:5.2f} {l['best']:5.2f} {l['book'][:11]:11} {l['fair']:4.0%}")
+
+    for l in slip:
+        out.append(leg_line(l))
+        if id(l) in alts:
+            out.append(leg_line(alts[id(l)], "  alt: "))
     out.append("")
     out.append(f"Total odds {odds:.2f} ({len(slip)} legs). Chance all win: {p:.0%}. "
                f"EV at these prices: {p * odds - 1:+.0%}.")
@@ -523,6 +549,9 @@ def find_acca(lo: float = 5.0, hi: float = 7.0, sports: list[str] | None = None,
           f"prices are badly wrong.")
     if odds < lo:
         out.append(f"Could not reach {lo:g} within {hi:g} with the legs available; widen the range or the window.")
+    if alts:
+        out.append(f"alt = replacement from another game within 3pp of the leg it sits under ({len(alts)} of "
+                   f"{len(slip)} legs have one); swapping changes the total odds slightly.")
     out.append("Odds = second-best price across books (Best = top price, Book = who offers it). Prob = median "
                "no-vig probability. Check each price at your bookmaker; settle rules (OT, regulation) as shown.")
     return "\n".join(out)
@@ -849,10 +878,16 @@ if __name__ == "__main__":
     else:
         lo, hi = 5.0, 7.0
         sports, hours = None, 24.0
+        min_prob, max_prob = 0.70, 0.93
+        pct = lambda x: float(x) / 100 if float(x) > 1 else float(x)  # 83 or 0.83
         i = 0
         while i < len(args):
             a = args[i]
-            if a == "--sports":
+            if a.startswith("--min="):
+                min_prob = pct(a.split("=", 1)[1])
+            elif a.startswith("--max="):
+                max_prob = pct(a.split("=", 1)[1])
+            elif a == "--sports":
                 sports = [s.strip().lower() for s in args[i + 1].split(",")]
                 i += 1
             elif a == "--hours":
@@ -861,4 +896,5 @@ if __name__ == "__main__":
             elif "-" in a and not a.startswith("--"):
                 lo, hi = (float(x) for x in a.split("-", 1))
             i += 1
-        print(find_acca(lo, hi, sports, hours, log="--no-log" not in args))
+        print(find_acca(lo, hi, sports, hours, min_prob=min_prob, max_prob=max_prob,
+                        log="--no-log" not in args))

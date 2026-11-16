@@ -3,7 +3,6 @@
 Runs over stdio. Registered for Claude Code in .mcp.json.
 """
 
-import pandas as pd
 from mcp.server.mcpserver import MCPServer
 
 import sgo_client as sgo
@@ -26,6 +25,7 @@ def list_sports() -> str:
         return str(e)
     if not sports:
         return "No sports returned."
+    import pandas as pd  # lazy: keeps server start-up under the client's connect timeout
     df = pd.DataFrame(sports)
     cols = [c for c in ("sportID", "name", "enabled") if c in df.columns]
     return df[cols or df.columns].to_string(index=False)
@@ -109,6 +109,7 @@ def fetch_high_conviction_odds(
         return (f"No {league_id.upper()} outcomes at or above {min_probability}% fair "
                 f"probability across {len(events)} upcoming events.")
 
+    import pandas as pd
     df = pd.DataFrame(rows).sort_values("Fair Prob (%)", ascending=False)
     total = len(df)
     df = df.head(max_rows)
@@ -574,8 +575,12 @@ def accumulator(
 
     Each leg: median no-vig probability across books between min and max percent,
     priced at the second-best bookmaker price (guards against stale outliers).
-    Legs are added in order of least probability lost per unit of odds.
+    Legs are added in order of least probability lost per unit of odds. Each leg gets
+    an "alt" replacement from another game within 3pp when one exists.
     Every outcome considered (50-97%) is logged for grading; see accumulator_report.
+
+    A 3.00-odds slip of ~83%+ legs: min_odds 2.8, max_odds 3.2, min_prob_percent 83
+    (about 6 legs; it wins roughly 30% of the time, which the output states).
 
     Each sport has its own API-Sports free quota (100 requests/day); this uses up
     to `max_requests_per_sport` odds requests per sport (cached 3 h).
@@ -621,6 +626,91 @@ def top_singles(
     return acca.top_singles(n, min_prob_percent / 100, max_prob_percent / 100,
                             [s.strip().lower() for s in sports.split(",") if s.strip()] or None, hours,
                             min_ev=None if min_ev_percent is None else min_ev_percent / 100, log=log)
+
+
+@mcp.tool()
+def api_usage() -> str:
+    """
+    Remaining quota on every data source, without spending any: SGO entities this
+    month (2,500 on the amateur tier), API-Sports requests today per sport (100/day
+    each on the free plan; the /status call is free), and ParlayAPI credits this month
+    (1,000 free) with today's allowance. Check before large scans or backtests.
+    """
+    import api_sports_client as aps
+    import parlay_client as pa
+    out = []
+    try:
+        out.append("SGO: " + sgo.usage_summary())
+    except sgo.SGOError as e:
+        out.append(f"SGO: {e}")
+    for sport, base in [("football", aps.BASE_URL)] + list(aps.SPORT_HOSTS.items()):
+        try:
+            req = (aps._get("status", base=base).get("response") or {}).get("requests") or {}
+            out.append(f"API-Sports {sport}: {req.get('current', '?')} of {req.get('limit_day', '?')} used today")
+        except aps.APISportsError as e:
+            out.append(f"API-Sports {sport}: {e}")
+    out.append(pa.usage_summary())
+    return "\n".join(out)
+
+
+@mcp.tool()
+def parlay_odds(league: str = "EPL", max_rows: int = 30) -> str:
+    """
+    ParlayAPI odds for one football league: every upcoming fixture with the books that
+    priced it, the median no-vig 1X2 across those books, and Polymarket's 1X2 when it
+    quotes the match (shown for comparison only; it is not in the consensus).
+
+    Costs 2 ParlayAPI credits per league unless cached (6 h); refuses when today's
+    credit allowance is used up. Leagues: EPL, CHAMPIONSHIP, FA_CUP, LA_LIGA, LA_LIGA_2,
+    SERIE_A, SERIE_B, BUNDESLIGA, BUNDESLIGA_2, LIGUE_1, EREDIVISIE, PRIMEIRA_LIGA,
+    SCOTTISH_PREMIERSHIP, AUSTRIA_BUNDESLIGA, MLS, UEFA_CHAMPIONS_LEAGUE.
+    """
+    import daily_picks as dp
+    import parlay_client as pa
+    if not pa.enabled():
+        return "PARLAY_API_KEY is not set in .env."
+    if league.upper() not in pa.SPORT_KEYS:
+        return f"Unknown league {league}. Use one of: {', '.join(pa.SPORT_KEYS)}"
+    try:
+        events = pa.get_league_odds(league)
+    except pa.ParlayAPIError as e:
+        return str(e)
+    if events is None:
+        return "No data: today's ParlayAPI credit allowance is used up and nothing is cached. " + pa.usage_summary()
+    rows = []
+    for e in sorted(events, key=lambda e: e.get("commence_time") or "")[:max_rows]:
+        books = pa.to_aps_bookmakers(e)
+        cons = dp.consensus({"bookmakers": books}, min_books=2)
+        c = [cons.get((k, None), {}).get("fair") for k in ("home_win", "draw", "away_win")]
+        poly = pa.polymarket_probs(e)
+        line = (f"{(e.get('commence_time') or '')[:16]:16}  {e.get('home_team')} v {e.get('away_team')}: "
+                f"{len(books)} books")
+        if all(c):
+            line += f"; books 1X2 {c[0]:.0%}/{c[1]:.0%}/{c[2]:.0%}"
+        if poly:
+            line += f"; Polymarket {poly['home_win']:.0%}/{poly['draw']:.0%}/{poly['away_win']:.0%}"
+        rows.append(line)
+    return "\n".join([f"{league.upper()}: {len(events)} upcoming events"] + rows + [pa.usage_summary()])
+
+
+@mcp.tool()
+def football_data_backtest(league: str = "EPL", first_season: str = "2122", last_season: str = "2526") -> str:
+    """
+    Walk-forward backtest of Dixon-Coles and Elo against Pinnacle's closing no-vig
+    prices on football-data.co.uk results (free; no API quota). Reports log loss /
+    Brier per source, the paired difference vs the market with a 95% interval,
+    calibration, the daily_picks Dixon-Coles filter check and a betting simulation.
+
+    Seasons are 4-digit codes ("2122" = 2021/22). league: EPL, LA_LIGA, BUNDESLIGA,
+    SERIE_A, LIGUE_1, CHAMPIONSHIP, EREDIVISIE, PRIMEIRA_LIGA, SCOTTISH_PREMIERSHIP,
+    BUNDESLIGA_2, SERIE_B, LA_LIGA_2, or TOP5 (all five big leagues). Slow: about
+    2 minutes per league for five seasons (TOP5 ~11 minutes). Result on TOP5
+    2021/22-2025/26: both models lose to the closing market.
+    """
+    import football_data as fd
+    if league.upper() != "TOP5" and league.upper() not in fd.DIVS:
+        return f"Unknown league {league}. Use TOP5 or one of: {', '.join(fd.DIVS)}"
+    return fd.backtest(league, first_season, last_season)
 
 
 @mcp.tool()
