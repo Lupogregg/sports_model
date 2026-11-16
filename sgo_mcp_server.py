@@ -596,6 +596,34 @@ def accumulator(
 
 
 @mcp.tool()
+def top_singles(
+    n: int = 3,
+    min_prob_percent: float = 83.0,
+    max_prob_percent: float = 93.0,
+    sports: str = "",
+    hours: float = 24.0,
+    min_ev_percent: float | None = None,
+    log: bool = True,
+) -> str:
+    """
+    The day's `n` best single outcomes across sports (football, basketball, hockey,
+    handball, volleyball, baseball, rugby) whose median no-vig market probability is
+    between min and max percent, one per game, ranked by EV at the second-best book
+    price, each with a replacement from another game within 3pp.
+
+    Probabilities are the bookmakers' consensus, not a model (backtests found no model
+    here that beats the closing market). Outcomes with EV above +10% are skipped as
+    stale prices. min_ev_percent (e.g. 5) keeps only picks at or above that EV; at
+    83%+ it usually leaves none, and then the tool says "No viable picks".
+    Picks are logged and graded with the accumulator legs (accumulator_report).
+    """
+    import acca
+    return acca.top_singles(n, min_prob_percent / 100, max_prob_percent / 100,
+                            [s.strip().lower() for s in sports.split(",") if s.strip()] or None, hours,
+                            min_ev=None if min_ev_percent is None else min_ev_percent / 100, log=log)
+
+
+@mcp.tool()
 def accumulator_report(since: str | None = None, best_leg_only: bool = False) -> str:
     """
     How logged accumulator legs actually did: predicted vs actual hit rate, z-score

@@ -389,3 +389,33 @@ class ReplacementTests(unittest.TestCase):
         alts = dp.replacements(picks, pool)
         self.assertEqual(alts[id(picks[0])]["fixture_id"], 4)   # same fixture excluded, best EV within 3pp
         self.assertNotIn(id(picks[1]), alts)                     # 0.95 is >3pp away; fixtures 3/4 too far
+
+
+class TopSinglesTests(unittest.TestCase):
+    def test_band_one_per_game_ev_cap_and_alt(self):
+        import acca
+        from datetime import datetime, timezone
+        from unittest import mock
+
+        def leg(sport, gid, fair, price, books=5, key=("home_win", None)):
+            g = {"id": gid, "kickoff": datetime(2026, 11, 17, 19, tzinfo=timezone.utc), "league": "L",
+                 "country": "", "home": f"H{gid}", "away": f"A{gid}", "status": "NS", "league_id": 0}
+            return {"sport": sport, "game": g, "key": key, "fair": fair, "price": price, "best": price,
+                    "book": "B", "n_books": books, "pick": "Home", "market": "M", "label": "Home",
+                    "pinnacle": None, "spread": 0.01, "major": True}
+
+        logged = [leg("basketball", 1, 0.86, 1.18), leg("basketball", 1, 0.84, 1.20, key=("o", 200.5)),
+                  leg("hockey", 2, 0.85, 1.16), leg("hockey", 3, 0.84, 1.40),   # EV +18%: stale, dropped
+                  leg("football", 4, 0.88, 1.13), leg("football", 5, 0.87, 1.14, books=2),  # too few books
+                  leg("baseball", 6, 0.70, 1.40), leg("hockey", 7, 0.86, 1.15)]
+        with mock.patch.object(acca, "scan_sports", return_value=([], logged, ["stub"])):
+            txt = acca.top_singles(n=2, log=False)
+        lines = [l for l in txt.splitlines() if l[:3].strip() in ("1", "2", "alt")]
+        self.assertEqual(len([l for l in lines if l[:3].strip() in ("1", "2")]), 2)
+        self.assertNotIn("H3 v A3", txt)
+        self.assertNotIn("H5 v A5", txt)
+        self.assertNotIn("H6 v A6", txt)
+        self.assertIn("alt", txt)
+        pool = acca.single_pool(logged, 0.83, 0.93)
+        self.assertEqual({c["fixture_id"] for c in pool},
+                         {("basketball", 1), ("hockey", 2), ("football", 4), ("hockey", 7)})

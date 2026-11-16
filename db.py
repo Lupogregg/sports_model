@@ -123,9 +123,16 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
-    cols = {r[1] for r in con.execute("PRAGMA table_info(predictions)")}
-    if "profit" not in cols:  # databases created before the profit column existed
-        con.execute("ALTER TABLE predictions ADD COLUMN profit REAL")
+    # columns added after the table was first created; scan threads may race here
+    for table, col, ddl in (("predictions", "profit", "REAL"),
+                            # recommended as one of the day's top single picks (acca.top_singles)
+                            ("acca_legs", "single", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+            try:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e):
+                    raise
     return con
 
 
