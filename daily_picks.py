@@ -33,6 +33,7 @@ import api_sports_client as aps
 import db
 import football_client as fb
 import goal_model as gm
+import parlay_client as pa
 import sgo_client as sgo
 
 BET_MATCH_WINNER, BET_HOME_AWAY, BET_GOALS_OU, BET_BTTS = 1, 2, 5, 8
@@ -182,22 +183,27 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
             and datetime.fromisoformat(f["fixture"]["date"]) > now + timedelta(minutes=10)]
     todo.sort(key=lambda f: f["fixture"]["date"])
 
-    spent, skipped, no_odds = 0, 0, 0
+    spent, skipped, no_odds, pa_books = 0, 0, 0, 0
     candidates = []
     dc_cache: dict = {}
     for f in todo:
         fid = f["fixture"]["id"]
         cached = db.connect().execute("SELECT 1 FROM api_cache WHERE key=?", (f"aps:odds:{fid}",)).fetchone()
-        if not cached and spent >= max_requests:
-            skipped += 1
-            continue
-        entry, hit = aps.get_fixture_odds(fid)
-        spent += 0 if hit else 1
-        if not entry:
-            no_odds += 1
-            continue
         home, away = f["teams"]["home"]["name"], f["teams"]["away"]["name"]
         league = ids[f["league"]["id"]]
+        capped = not cached and spent >= max_requests
+        entry = None
+        if not capped:
+            entry, hit = aps.get_fixture_odds(fid)
+            spent += 0 if hit else 1
+        entry, n_pa = pa.augment(entry, league, home, away, f["fixture"]["date"])
+        pa_books += n_pa
+        if not entry:
+            if capped:
+                skipped += 1
+            else:
+                no_odds += 1
+            continue
         matrix = None
         if model_check:
             looked = _dc_lookup(league, date, dc_cache)
@@ -237,6 +243,8 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
     out.append(f"Scanned {len(todo) - skipped} of {len(todo)} upcoming fixtures in {len(ids)} leagues "
                f"({spent} new odds requests; {no_odds} without odds"
                + (f"; {skipped} skipped: request cap {max_requests}" if skipped else "") + ")")
+    if pa.enabled():
+        out.append(f"ParlayAPI added {pa_books} book quotes. {pa.usage_summary()}")
     if unknown:
         out.append(f"Unknown league keys ignored: {', '.join(unknown)}")
     dropped = len(candidates) - len(kept)

@@ -282,3 +282,39 @@ class AccaStatTests(unittest.TestCase):
         self.assertIsNone(acca.settle_leg("football", ["corners_match_over", 9.5], acca.scores("football", fx)))
         self.assertEqual(acca.match_stats(fx, [st(798, None, 16, 7), st(713, 3, 14, 4)]),
                          {"shots": (16, 14), "sot": (7, 4)})
+
+
+class ParlayClientTests(unittest.TestCase):
+    EVENT = {
+        "commence_time": "2026-11-21T15:00:00Z", "home_team": "Arsenal", "away_team": "Chelsea",
+        "bookmakers": [
+            {"key": "pinnacle_delayed", "last_update": "2026-11-21T10:00:00Z", "markets": [
+                {"key": "h2h", "outcomes": [{"name": "Arsenal", "price": 1.9}, {"name": "Draw", "price": 3.6},
+                                            {"name": "Chelsea", "price": 4.4}]},
+                {"key": "totals", "outcomes": [{"name": "Over", "price": 1.95, "point": 2.5},
+                                               {"name": "Under", "price": 1.9, "point": 2.5}]}]},
+            {"key": "bet365", "last_update": "2026-11-21T10:00:00Z", "markets": [
+                {"key": "h2h", "outcomes": [{"name": "Arsenal", "price": 1.85}, {"name": "Chelsea", "price": 4.2}]}]},
+            {"key": "unibet", "last_update": "2026-11-19T10:00:00Z", "markets": [  # stale
+                {"key": "totals", "outcomes": [{"name": "Over", "price": 1.9, "point": 2.5},
+                                               {"name": "Under", "price": 1.9, "point": 2.5}]}]},
+        ]}
+
+    def test_conversion_feeds_daily_picks(self):
+        import parlay_client as pa
+        from datetime import datetime, timezone
+        books = pa.to_aps_bookmakers(self.EVENT, now=datetime(2026, 11, 21, 12, tzinfo=timezone.utc))
+        self.assertEqual([b["name"] for b in books], ["Pinnacle"])  # bet365 2-way h2h skipped, unibet stale
+        q = dp.book_quotes(books[0])
+        self.assertAlmostEqual(q[("home_win", None)]["price"], 1.9)
+        self.assertAlmostEqual(q[("home_win", None)]["fair"] + q[("draw", None)]["fair"]
+                               + q[("away_win", None)]["fair"], 1, places=6)
+        self.assertIn(("match_over", 2.5), q)
+
+    def test_merge_skips_existing_books_and_match(self):
+        import parlay_client as pa
+        entry = {"bookmakers": [{"name": "Bet365", "bets": []}]}
+        merged = pa.merge(entry, [{"name": "bet365", "bets": [1]}, {"name": "Pinnacle", "bets": [1]}])
+        self.assertEqual([b["name"] for b in merged["bookmakers"]], ["Bet365", "Pinnacle"])
+        self.assertIs(pa.find_event([self.EVENT], "Arsenal FC", "Chelsea", "2026-11-21T15:00:00+00:00"), self.EVENT)
+        self.assertIsNone(pa.find_event([self.EVENT], "Arsenal", "Chelsea", "2026-11-22T15:00:00+00:00"))
