@@ -693,6 +693,9 @@ def grade_legs(max_id_lookups: int = 15, max_stat_lookups: int = 25, stats_wait_
         cached = db.connect().execute("SELECT 1 FROM api_cache WHERE key=?", (f"aps:stats:{gid}",)).fetchone()
         if not cached and (stats_blocked or stat_lookups >= max_stat_lookups):
             return None
+        # the fetch caches through its own connection: release our pending write lock first,
+        # or SQLite reports "database is locked" (seen 16 Nov 2026, first corner/shot grading)
+        con.commit()
         try:
             resp = aps.get_fixture_statistics(gid)
         except aps.APISportsError as e:
