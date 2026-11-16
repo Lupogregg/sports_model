@@ -46,6 +46,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import api_sports_client as aps
+import bettingdata_client as bd
 import daily_picks as dp
 import db
 import parlay_client as pa
@@ -336,7 +337,7 @@ def candidates(sport: str, hours: float = 24, max_requests: int = 25, min_prob: 
     games.sort(key=lambda g: (not _is_major(sport, g), g["kickoff"]))
     get_odds = aps.get_fixture_odds if sport == "football" else (lambda i: aps.get_game_odds(sport, i))
 
-    legs, logged, spent, scanned, pa_books = [], [], 0, 0, 0
+    legs, logged, spent, scanned, pa_books, bd_books = [], [], 0, 0, 0, 0
     league_keys = {v: k for k, v in aps.LEAGUES.items()}
     for g in games:
         if spent >= max_requests:
@@ -348,6 +349,10 @@ def candidates(sport: str, hours: float = 24, max_requests: int = 25, min_prob: 
             entry, n_pa = pa.augment(entry, league_keys[g["league_id"]], g["home"], g["away"],
                                      g["kickoff"].isoformat())
             pa_books += n_pa
+        elif sport != "football":
+            entry, n_bd = bd.augment(entry, sport, g["league"], g["home"], g["away"],
+                                     g["kickoff"].isoformat())
+            bd_books += n_bd
         if not entry:
             continue
         best = None
@@ -367,7 +372,8 @@ def candidates(sport: str, hours: float = 24, max_requests: int = 25, min_prob: 
     left = aps.remaining_for(sport)
     note = (f"{sport}: {len(games)} games in window, {scanned} scanned ({spent} new requests"
             + (f", {left} left today" if left else "") + f"), {len(legs)} usable legs"
-            + (f"; ParlayAPI +{pa_books} book quotes" if pa_books else ""))
+            + (f"; ParlayAPI +{pa_books} book quotes" if pa_books else "")
+            + (f"; Betting Data API +{bd_books} book quotes" if bd_books else ""))
     return legs, logged, note
 
 

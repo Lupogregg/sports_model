@@ -320,6 +320,40 @@ class ParlayClientTests(unittest.TestCase):
         self.assertIsNone(pa.find_event([self.EVENT], "Arsenal", "Chelsea", "2026-11-22T15:00:00+00:00"))
 
 
+class BettingDataClientTests(unittest.TestCase):
+    EVENT = {
+        "event_id": "x", "home_team": "Boston Celtics", "away_team": "Orlando Magic",
+        "start_time": "2026-11-17T00:00:00Z",
+        "books": [
+            {"book": "draftkings", "market": "h2h", "updated_at": "2026-11-16T20:00:00Z",
+             "outcomes": [{"name": "Boston Celtics", "price": 1.28}, {"name": "Orlando Magic", "price": 3.85}]},
+            {"book": "fanduel", "market": "h2h", "updated_at": "2026-11-15T20:00:00Z",   # stale
+             "outcomes": [{"name": "Boston Celtics", "price": 1.27}, {"name": "Orlando Magic", "price": 3.9}]},
+            {"book": "betmgm", "market": "h2h", "updated_at": "2026-11-16T20:00:00Z",
+             "outcomes": [{"name": "Boston Celtics", "price": 1.29}]},                    # one side only
+        ]}
+
+    def test_conversion_feeds_acca_consensus(self):
+        import acca
+        import bettingdata_client as bd
+        from datetime import datetime, timezone
+        books = bd.to_aps_bookmakers(self.EVENT, now=datetime(2026, 11, 16, 22, tzinfo=timezone.utc))
+        self.assertEqual([b["name"] for b in books], ["DraftKings"])
+        q = acca.generic_quotes(books[0], "basketball")
+        self.assertAlmostEqual(q[("ha", "home")]["price"], 1.28)
+        self.assertAlmostEqual(q[("ha", "home")]["fair"] + q[("ha", "away")]["fair"], 1, places=6)
+
+    def test_league_mapping_and_match(self):
+        import bettingdata_client as bd
+        self.assertEqual(bd.sport_key("basketball", "NBA"), "basketball_nba")
+        self.assertIsNone(bd.sport_key("basketball", "NBA - G League"))
+        self.assertIsNone(bd.sport_key("hockey", "NHL"))
+        self.assertIs(bd.find_event([self.EVENT], "Boston Celtics", "Orlando Magic",
+                                    "2026-11-17T00:00:00+00:00"), self.EVENT)
+        self.assertIsNone(bd.find_event([self.EVENT], "Boston Celtics", "Orlando Magic",
+                                        "2026-11-18T00:30:00+00:00"))
+
+
 class FootballDataEloTests(unittest.TestCase):
     CSV = ("Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,FTR,PSCH,PSCD,PSCA,PC>2.5,PC<2.5,AvgCH,AvgCD,AvgCA\n"
            "E0,15/08/2025,20:00,Liverpool,Bournemouth,4,2,H,1.30,6.0,10.0,1.45,2.85,1.28,5.8,9.5\n"

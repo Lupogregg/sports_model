@@ -634,7 +634,8 @@ def api_usage() -> str:
     Remaining quota on every data source, without spending any: SGO entities this
     month (2,500 on the amateur tier), API-Sports requests today per sport (100/day
     each on the free plan; the /status call is free), and ParlayAPI credits this month
-    (1,000 free) with today's allowance. Check before large scans or backtests.
+    (1,000 free) with today's allowance, and Betting Data API requests today (25/day free,
+    NBA/MLB/NFL moneylines; /me is free). Check before large scans or backtests.
     """
     import api_sports_client as aps
     import parlay_client as pa
@@ -650,6 +651,8 @@ def api_usage() -> str:
         except aps.APISportsError as e:
             out.append(f"API-Sports {sport}: {e}")
     out.append(pa.usage_summary())
+    import bettingdata_client as bd
+    out.append(bd.usage_summary())
     return "\n".join(out)
 
 
