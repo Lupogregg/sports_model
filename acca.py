@@ -442,6 +442,12 @@ def find_acca(lo: float = 5.0, hi: float = 7.0, sports: list[str] | None = None,
     out.append("")
     out.append(f"Total odds {odds:.2f} ({len(slip)} legs). Chance all win: {p:.0%}. "
                f"EV at these prices: {p * odds - 1:+.0%}.")
+    kelly = (p * odds - 1) / (odds - 1) if odds > 1 else 0.0
+    out.append(f"Kelly stake: {max(kelly, 0):.1%} of bankroll" + (
+        " (EV is negative: the fair probabilities say do not bet this slip; stake only what you would "
+        "spend on entertainment)" if kelly <= 0 else " (quarter-Kelly or less is customary)")
+        + f". Break-even needs {1 / odds:.0%}; at {odds:.1f} odds no slip can win 80%+ unless the "
+          f"prices are badly wrong.")
     if odds < lo:
         out.append(f"Could not reach {lo:g} within {hi:g} with the legs available; widen the range or the window.")
     out.append("Odds = second-best price across books (Best = top price, Book = who offers it). Prob = median "

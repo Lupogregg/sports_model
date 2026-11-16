@@ -379,3 +379,13 @@ class PolymarketTests(unittest.TestCase):
         txt = tracker.polymarket_gap(by_match)
         self.assertIn("slope", txt)
         self.assertIn("do not use", txt)  # n < GAP_MIN_N
+
+
+class ReplacementTests(unittest.TestCase):
+    def test_replacement_from_other_fixture_within_gap(self):
+        mk = lambda fid, fair, ev: {"fixture_id": fid, "fair": fair, "ev": ev}
+        picks = [mk(1, 0.84, 0.01), mk(2, 0.90, 0.00)]
+        pool = picks + [mk(1, 0.83, 0.05), mk(3, 0.82, 0.02), mk(4, 0.85, 0.03), mk(5, 0.95, 0.10)]
+        alts = dp.replacements(picks, pool)
+        self.assertEqual(alts[id(picks[0])]["fixture_id"], 4)   # same fixture excluded, best EV within 3pp
+        self.assertNotIn(id(picks[1]), alts)                     # 0.95 is >3pp away; fixtures 3/4 too far

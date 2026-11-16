@@ -137,6 +137,24 @@ def consensus(odds_entry: dict, min_books: int = 3) -> dict[tuple[str, float | N
     return out
 
 
+def replacements(picks: list[dict], pool: list[dict], max_gap: float = 0.03) -> dict[int, dict]:
+    """For each pick, a stand-in from another fixture at a similar market probability
+    (within max_gap), best EV first; each fixture used at most once. Keyed by id(pick)."""
+    used = {p["fixture_id"] for p in picks}
+    out: dict[int, dict] = {}
+    for p in sorted(picks, key=lambda c: -c["fair"]):
+        best = None
+        for c in pool:
+            if c["fixture_id"] in used or abs(c["fair"] - p["fair"]) > max_gap:
+                continue
+            if best is None or (c["ev"], c["fair"]) > (best["ev"], best["fair"]):
+                best = c
+        if best:
+            out[id(p)] = best
+            used.add(best["fixture_id"])
+    return out
+
+
 # --- Dixon-Coles cross-check -------------------------------------------------------
 
 def _dc_lookup(league: str, date: str, cache: dict):
@@ -230,6 +248,7 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
     for c in sorted(kept, key=lambda c: (-c["ev"], -c["fair"])):
         best_per_fixture.setdefault(c["fixture_id"], c)
     picks = sorted(best_per_fixture.values(), key=lambda c: (-c["ev"], -c["fair"]))[:max_picks]
+    alts = replacements(picks, kept)
 
     if record and picks:
         con = db.connect()
@@ -269,6 +288,11 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
             out.append(f"{i:2d} {p['kickoff'][11:16]:5} {p['league'][:14]:14} {name[:44]:44} "
                        f"{p['fair']:5.0%} {p['price']:5.2f} {p['book'][:12]:12} {p['ev']:+6.1%} "
                        f"{second:>5} {pinn:>5} {model:>5}")
+            a = alts.get(id(p))
+            if a:
+                aname = f"{label(a['market'], a['line'], a['home'], a['away'])}  ({a['home']} v {a['away']})"
+                out.append(f"   alt {a['kickoff'][11:16]:5} {a['league'][:10]:10} {aname[:44]:44} "
+                           f"{a['fair']:5.0%} {a['price']:5.2f} {a['book'][:12]:12} {a['ev']:+6.1%}")
         allwin = 1.0
         for p in picks:
             allwin *= p["fair"]
@@ -282,7 +306,8 @@ def find_picks(date: str | None = None, leagues: list[str] | None = None, min_pr
                        f"topping every market usually means stale or boosted prices: check them at "
                        f"{top} before relying on the EV, and compare the 2nd-best column.")
         out.append("Fair = median no-vig probability across books; Best = best price (book); "
-                   "2nd = next-best price; Pinn = Pinnacle no-vig; Model = Dixon-Coles.")
+                   "2nd = next-best price; Pinn = Pinnacle no-vig; Model = Dixon-Coles; alt = replacement "
+                   "from another fixture within 3pp (not saved to the tracker).")
         if record:
             out.append("Saved to the tracker as daily_pick; grade_predictions settles them after the games.")
     left = aps.remaining_today()
@@ -330,4 +355,7 @@ def settle(market: str, line: float | None, hg: int, ag: int, odds: float) -> fl
 if __name__ == "__main__":
     args = sys.argv[1:]
     dates = [a for a in args if not a.startswith("--")]
-    print(find_picks(dates[0] if dates else None, record="--no-record" not in args))
+    opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+    pct = lambda x: float(x) / 100 if float(x) > 1 else float(x)  # 83 or 0.83
+    print(find_picks(dates[0] if dates else None, min_prob=pct(opts.get("min", 0.85)),
+                     max_prob=pct(opts.get("max", 0.93)), record="--no-record" not in args))
