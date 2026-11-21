@@ -51,6 +51,9 @@ SPORT_KEYS = {
     "AUSTRIA_BUNDESLIGA": "soccer_austria_bundesliga", "EREDIVISIE": "soccer_netherlands_eredivisie",
     "PRIMEIRA_LIGA": "soccer_portugal_primeira_liga", "MLS": "soccer_usa_mls",
     "UEFA_CHAMPIONS_LEAGUE": "soccer_uefa_champs_league",
+    # ParlayAPI-only leagues (no API-Sports key), used by alt_markets.py
+    "BELGIUM_PRO_LEAGUE": "soccer_belgium_first_div", "TURKEY_SUPER_LIG": "soccer_turkey_super_league",
+    "BRAZIL_SERIE_A": "soccer_brazil_campeonato", "ARGENTINA_PRIMERA": "soccer_argentina_primera_division",
 }
 
 # API-Sports bet ids used by daily_picks.book_quotes

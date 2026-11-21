@@ -468,3 +468,52 @@ class SlipReplacementTests(unittest.TestCase):
         alts = acca.slip_replacements([a, b], legs)
         self.assertEqual(alts[id(a)]["game"]["id"], 3)   # cheaper by leg_cost than game 4; game 1 is on the slip
         self.assertEqual(alts[id(b)]["game"]["id"], 4)   # game 3 already used
+
+
+class AltMarketsTests(unittest.TestCase):
+    @staticmethod
+    def _book(h, d, a, over=None, under=None):
+        bets = [{"id": 1, "values": [{"value": "Home", "odd": h}, {"value": "Draw", "odd": d},
+                                     {"value": "Away", "odd": a}]}]
+        if over:
+            bets.append({"id": 5, "values": [{"value": "Over 2.5", "odd": over},
+                                              {"value": "Under 2.5", "odd": under}]})
+        return {"name": "Book", "bets": bets}
+
+    def test_weekend_window(self):
+        import alt_markets as am
+        for d in ("2026-11-20", "2026-11-22", "2026-11-23"):        # Fri, Sun, Mon -> same weekend
+            start, end = am.weekend_window(date.fromisoformat(d))
+            self.assertEqual(start.date(), date(2026, 11, 20))
+            self.assertEqual(end.date(), date(2026, 11, 24))
+        start, _ = am.weekend_window(date(2026, 11, 25))             # Wed -> next Friday
+        self.assertEqual(start.date(), date(2026, 11, 27))
+
+    def test_htft_sums_to_one(self):
+        import alt_markets as am
+        self.assertAlmostEqual(sum(am.htft_probs(1.7, 1.0).values()), 1, places=6)
+
+    def test_home_favourite_markets(self):
+        import alt_markets as am
+        ev = {"home_team": "Home FC", "away_team": "Away FC", "commence_time": "2026-11-21T15:00:00Z",
+              "_league": "EPL", "_books": [self._book(1.45, 4.6, 7.0, 1.7, 2.2),
+                                           self._book(1.47, 4.5, 6.8, 1.72, 2.15)]}
+        r = am.analyse_event(ev)
+        self.assertTrue(r["predicted_outcome"].startswith("1"))
+        self.assertEqual(r["confidence"].split("(")[1], "2 books)")
+        alts = r["alternative_markets"]
+        self.assertEqual(len(alts), 3)
+        probs = [a["implied_probability"] for a in alts]
+        self.assertEqual(probs, sorted(probs, reverse=True))
+        self.assertLessEqual(sum(a["market"] == "Asian Handicap" for a in alts), 1)
+        for a in alts:                        # never backs the away side
+            self.assertNotIn("Away FC", a["selection"].replace("Away FC Over", ""))
+            self.assertNotEqual(a["selection"], "X2")
+            self.assertTrue(a["reasoning"].startswith("Score not specified"))
+
+    def test_unpriced_match(self):
+        import alt_markets as am
+        r = am.analyse_event({"home_team": "A", "away_team": "B", "commence_time": "2026-11-21T15:00:00Z",
+                              "_books": []})
+        self.assertEqual(r["alternative_markets"], [])
+        self.assertIn("note", r)
