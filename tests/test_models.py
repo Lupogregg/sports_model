@@ -470,6 +470,57 @@ class SlipReplacementTests(unittest.TestCase):
         self.assertEqual(alts[id(b)]["game"]["id"], 4)   # game 3 already used
 
 
+class MatchJsonTests(unittest.TestCase):
+    def test_template_analysis(self):
+        import json
+        import match_json as mj
+        data = json.loads((Path(__file__).resolve().parents[1] / "templates" / "match_template.json").read_text())
+        r = mj.analyse(data)
+        self.assertAlmostEqual(sum(r["market"]["fair"].values()), 1, places=6)
+        self.assertAlmostEqual(sum(r["blend"].values()), 1, places=6)
+        self.assertGreater(r["rates"]["home"], r["rates"]["away"])
+        data.pop("bookmaker_odds")
+        self.assertNotIn("value", mj.analyse(data))
+
+
+class XgDataTests(unittest.TestCase):
+    def test_team_matching(self):
+        import xg_data as xd
+        names = ["Man City", "Man United", "Nott'm Forest", "Wolves", "Tottenham", "Brighton",
+                 "Sheffield United", "Sheffield Weds"]
+        for full, short in (("Manchester City", "Man City"), ("Manchester United", "Man United"),
+                            ("Nottingham Forest", "Nott'm Forest"), ("Wolverhampton Wanderers", "Wolves"),
+                            ("Tottenham Hotspur", "Tottenham"), ("Brighton & Hove Albion", "Brighton"),
+                            ("Sheffield Utd", "Sheffield United"), ("Sheffield Wednesday", "Sheffield Weds")):
+            self.assertEqual(xd.match_team(full, names)[0], short, full)
+
+    def test_rows_and_xg_parse(self):
+        import xg_data as xd
+        rows = xd._rows_from_matches([{"kickoff": "2026-11-08T16:30:00Z", "home": "A", "away": "B",
+                                       "hg": 4, "ag": 3, "xg_h": 3.55, "xg_a": 2.88}])
+        a = next(r for r in rows if r["team"] == "A")
+        b = next(r for r in rows if r["team"] == "B")
+        self.assertEqual((a["home_away"], a["goals_scored"], a["xg_against"]), ("home", 4, 2.88))
+        self.assertEqual((b["home_away"], b["goals_conceded"], b["xg_for"]), ("away", 4, 2.88))
+        stats = {"stats": [{"stats": [{"key": "expected_goals", "stats": [None, None]},
+                                      {"key": "expected_goals", "stats": ["3.55", "2.88"]}]}]}
+        self.assertEqual(xd._find_xg(stats), (3.55, 2.88))
+
+    def test_match_json_uses_venue_and_form_xg(self):
+        import json
+        import match_json as mj
+        data = json.loads((Path(__file__).resolve().parents[1] / "templates" / "match_template.json").read_text())
+        base = mj.goal_rates(data)
+        data["home_team"].update(xg_per_game_attack_venue=2.5, matches_venue=10)
+        self.assertGreater(mj.goal_rates(data)["xg_home"], base["xg_home"])
+        for g in data["home_team"]["last_5_home"]:
+            g.update(xg_for=1.0, xg_against=1.0)
+        for g in data["away_team"]["last_5_away"]:
+            g.update(xg_for=1.0, xg_against=1.0)
+        r = mj.goal_rates(data)
+        self.assertAlmostEqual(r["form_home"], 1.0 / 1.34, places=6)
+
+
 class AltMarketsTests(unittest.TestCase):
     @staticmethod
     def _book(h, d, a, over=None, under=None):

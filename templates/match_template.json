@@ -1,0 +1,37 @@
+{
+  "match": {
+    "home_team": "Arsenal",
+    "away_team": "Chelsea",
+    "league": "Premier League",
+    "league_avg_goals_per_game": 2.68
+  },
+  "home_team": {
+    "last_5_home": [
+      {"scored": 2, "conceded": 0},
+      {"scored": 1, "conceded": 1},
+      {"scored": 3, "conceded": 1},
+      {"scored": 2, "conceded": 0},
+      {"scored": 1, "conceded": 2}
+    ],
+    "xg_per_game_attack": 1.84,
+    "xg_per_game_defence": 0.91,
+    "elo_rating": 1812
+  },
+  "away_team": {
+    "last_5_away": [
+      {"scored": 1, "conceded": 2},
+      {"scored": 0, "conceded": 1},
+      {"scored": 2, "conceded": 2},
+      {"scored": 1, "conceded": 1},
+      {"scored": 0, "conceded": 3}
+    ],
+    "xg_per_game_attack": 1.31,
+    "xg_per_game_defence": 1.24,
+    "elo_rating": 1743
+  },
+  "bookmaker_odds": {
+    "home_win": 2.10,
+    "draw": 3.40,
+    "away_win": 3.80
+  }
+}
