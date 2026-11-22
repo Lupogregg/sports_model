@@ -270,7 +270,8 @@ def top_markets(cands: list[dict], predicted: str, m: np.ndarray, n: int = 3,
 
 
 def risk(p: float) -> str:
-    return "Low" if p >= 0.85 else ("Medium" if p >= 0.70 else "High")
+    pct = round(p * 100)              # band on the shown (rounded) percentage
+    return "Low" if pct >= 85 else ("Medium" if pct >= 70 else "High")
 
 
 def analyse_event(event: dict, min_books: int = 1, min_cond: float = 0.5) -> dict:

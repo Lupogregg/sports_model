@@ -568,3 +568,22 @@ class AltMarketsTests(unittest.TestCase):
                               "_books": []})
         self.assertEqual(r["alternative_markets"], [])
         self.assertIn("note", r)
+
+
+class TeamGoalsTests(unittest.TestCase):
+    def test_team_rows(self):
+        import team_goals as tg
+        book = AltMarketsTests._book(1.45, 4.6, 7.0, 1.7, 2.2)
+        ev = {"home_team": "Home FC", "away_team": "Away FC", "commence_time": "2026-11-22T15:00:00Z",
+              "_league": "EPL", "_books": [book, book]}
+        home, away = tg.team_rows(ev)
+        self.assertEqual((home["venue"], away["venue"]), ("home", "away"))
+        self.assertGreater(home["expected_goals"], away["expected_goals"])
+        for r in (home, away):    # more goals is less likely
+            self.assertGreater(r["over_0.5"], r["over_1.5"])
+            self.assertGreater(r["over_1.5"], r["over_2.5"])
+            self.assertAlmostEqual(r["over_0.5_fair_odds"], 100 / r["over_0.5"], delta=0.05)
+        ranked = tg.ranking([home, away], [0.5, 1.5], min_pct=50)
+        self.assertEqual([p["prob"] for p in ranked], sorted((p["prob"] for p in ranked), reverse=True))
+        self.assertTrue(all(p["prob"] >= 50 for p in ranked))
+        self.assertEqual(tg.team_rows({**ev, "_books": []}), [])
