@@ -36,6 +36,9 @@ def main(mode: str) -> str:
     out = [f"##### {mode} run {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC #####"]
     if mode == "morning":
         _step(out, "Grade predictions and accumulator legs", tracker.grade)
+        import weekend_records as wr
+        _step(out, "Grade weekend scripts (alt markets, team goals, handicap picks)", wr.grade)
+        _step(out, "Weekend records report", wr.report)
         _step(out, "Daily picks (85-93%)", lambda: dp.find_picks(max_requests=20, record=True))
         _step(out, "Accumulator 5-7 (logs every leg)", lambda: acca.find_acca(5, 7, max_requests=25))
         _step(out, "Accumulator leg report", acca.report)

@@ -587,3 +587,54 @@ class TeamGoalsTests(unittest.TestCase):
         self.assertEqual([p["prob"] for p in ranked], sorted((p["prob"] for p in ranked), reverse=True))
         self.assertTrue(all(p["prob"] >= 50 for p in ranked))
         self.assertEqual(tg.team_rows({**ev, "_books": []}), [])
+
+
+class WeekendRecordsTests(unittest.TestCase):
+    def test_settle(self):
+        import weekend_records as wr
+        self.assertEqual(wr.settle("dc_1X", None, 1, 1), 1)
+        self.assertEqual(wr.settle("dc_X2", None, 2, 1), 0)
+        self.assertIsNone(wr.settle("dnb_home", None, 0, 0))
+        self.assertEqual(wr.settle("ah_away", 1.5, 2, 1), 1)      # away +1.5 survives a 1-goal loss
+        self.assertEqual(wr.settle("ah_home", -1.5, 2, 1), 0)
+        self.assertEqual(wr.settle("match_under", 4.5, 3, 1), 1)
+        self.assertEqual(wr.settle("away_over", 0.5, 3, 0), 0)
+        self.assertEqual(wr.settle("cs", None, 2, 1, "2-1"), 1)
+        self.assertIsNone(wr.settle("htft", None, 2, 1, "1/1"))
+
+    def test_calibration_shrinks_toward_hit_rate(self):
+        import sqlite3
+        import weekend_records as wr
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        con.execute("CREATE TABLE predictions (source TEXT, prob REAL, outcome INTEGER)")
+        self.assertEqual(wr.calibrated("handicap_pick", 0.8, con), 0.8)      # no history: unchanged
+        con.executemany("INSERT INTO predictions VALUES ('handicap_pick', 0.82, ?)", [(1,)] * 30 + [(0,)] * 20)
+        p = wr.calibrated("handicap_pick", 0.82, con)                      # 60% hit over 50 picks
+        self.assertAlmostEqual(p, (50 * 0.82 + 50 * 0.6) / 100, places=6)
+
+
+class HandicapPicksTests(unittest.TestCase):
+    def test_away_favourite_is_x2(self):
+        import handicap_picks as hp
+        book = AltMarketsTests._book(6.5, 4.4, 1.5)
+        ev = {"home_team": "Minnows", "away_team": "Giants", "commence_time": "2026-11-22T15:00:00Z",
+              "_league": "EPL", "_books": [book, book]}
+        c = hp.candidate(ev, min_books=2, con=None)
+        self.assertEqual((c["favourite"], c["market"], c["venue"]), ("Giants", "dc_X2", "away"))
+        self.assertIn("Away (0:1)", c["selection"])
+        self.assertAlmostEqual(c["prob"], c["p_win"] + c["p_draw"], places=9)
+        hp.add_price(c, 1.10)
+        self.assertAlmostEqual(c["ev"], c["calibrated"] * 1.10 - 1, places=9)
+        self.assertLessEqual(c["stake"], hp.KELLY_CAP)
+        self.assertEqual(hp.parse_prices("Liverpool=1.23, AC Milan=1.21"), {"Liverpool": 1.23, "AC Milan": 1.21})
+
+
+class TeamNameMatchTests(unittest.TestCase):
+    def test_is_same_club(self):
+        import weekend_records as wr
+        self.assertFalse(wr._is("Manchester United", "Manchester City"))
+        self.assertTrue(wr._is("Chicago Fire", "Chicago Fire FC"))
+        self.assertTrue(wr._is("Borussia Mönchengladbach", "Borussia Monchengladbach"))
+        self.assertTrue(wr._is("Brighton", "Brighton & Hove Albion"))
+        # 'Inter' does contain-match 'Inter Miami': _results() keeps one league at a time for that reason

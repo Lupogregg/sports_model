@@ -25,7 +25,9 @@ used in chat) plus _by_match.csv and _by_market.csv.
 
 CLI:
   python alt_markets.py [YYYY-MM-DD] [--leagues=EPL,LA_LIGA] [--min-books=1]
-                        [--min-cond=0.5] [--no-strict] [--out=reports]
+                        [--min-cond=0.5] [--no-strict] [--no-record] [--out=reports]
+Fair 1X2 and the picks are saved to the DB and graded by `weekend_records.py grade`
+(--no-record skips that).
 The date picks the weekend: Fri-Mon -> that weekend, Tue-Thu -> the next one.
 --no-strict skips the cross-check against ParlayAPI's events list, which drops
 games of other competitions (U19, 2. Bundesliga) that its odds feed mixes in.
@@ -214,36 +216,50 @@ def candidates(home: str, away: str, probs: dict, m: np.ndarray, lh: float, la: 
     xg = f"{lh + la:.1f} expected goals"
     out = []
 
-    def add(market, selection, win, reason, prob=None, side=None):
+    def add(market, selection, win, reason, prob=None, side=None, code=None):
         out.append({"market": market, "selection": selection, "win": win, "side": side,
-                    "prob": float(m[win].sum()) if prob is None else prob, "reason": reason})
+                    "prob": float(m[win].sum()) if prob is None else prob, "reason": reason,
+                    "code": code})   # (market code, line, note) for weekend_records grading
 
     for line in (1.5, 2.5, 3.5, 4.5):
         book = probs.get("match_over_2.5") if line == 2.5 else None
-        add(f"Over/Under {line} Goals", f"Over {line}", tot > line, xg, book)
-        add(f"Over/Under {line} Goals", f"Under {line}", tot < line, xg, None if book is None else 1 - book)
-    add("Both Teams To Score", "Yes", (hg > 0) & (ag > 0), f"expected goals {lh:.1f}-{la:.1f}")
-    add("Both Teams To Score", "No", ~((hg > 0) & (ag > 0)), f"expected goals {lh:.1f}-{la:.1f}")
-    add("Double Chance", "1X", hg >= ag, "home win or draw", ph + pd_, "H")
-    add("Double Chance", "X2", hg <= ag, "away win or draw", pd_ + pa_, "A")
-    add("Double Chance", "12", hg != ag, "only a draw loses")
+        add(f"Over/Under {line} Goals", f"Over {line}", tot > line, xg, book, code=("match_over", line, ""))
+        add(f"Over/Under {line} Goals", f"Under {line}", tot < line, xg, None if book is None else 1 - book,
+            code=("match_under", line, ""))
+    add("Both Teams To Score", "Yes", (hg > 0) & (ag > 0), f"expected goals {lh:.1f}-{la:.1f}",
+        code=("btts_yes", None, ""))
+    add("Both Teams To Score", "No", ~((hg > 0) & (ag > 0)), f"expected goals {lh:.1f}-{la:.1f}",
+        code=("btts_no", None, ""))
+    add("Double Chance", "1X", hg >= ag, "home win or draw", ph + pd_, "H", ("dc_1X", None, ""))
+    add("Double Chance", "X2", hg <= ag, "away win or draw", pd_ + pa_, "A", ("dc_X2", None, ""))
+    add("Double Chance", "12", hg != ag, "only a draw loses", code=("dc_12", None, ""))
     out[-1]["prob"] = ph + pa_
-    add("Draw No Bet", home, hg > ag, "draw refunded", ph / (ph + pa_), "H")
-    add("Draw No Bet", away, hg < ag, "draw refunded", pa_ / (ph + pa_), "A")
-    add("Asian Handicap", f"{home} -1.5", hg - ag >= 2, "needs a 2+ goal home win", side="H")
-    add("Asian Handicap", f"{home} +1.5", ag - hg <= 1, "loses only to a 2+ goal away win", side="H")
-    add("Asian Handicap", f"{away} -1.5", ag - hg >= 2, "needs a 2+ goal away win", side="A")
-    add("Asian Handicap", f"{away} +1.5", hg - ag <= 1, "loses only to a 2+ goal home win", side="A")
-    add("Team Total Goals", f"{home} Over 1.5", hg >= 2, f"home expected goals {lh:.1f}")
-    add("Team Total Goals", f"{home} Under 1.5", hg <= 1, f"home expected goals {lh:.1f}")
-    add("Team Total Goals", f"{away} Over 0.5", ag >= 1, f"away expected goals {la:.1f}")
-    add("Team Total Goals", f"{away} Under 0.5", ag == 0, f"away expected goals {la:.1f}")
+    add("Draw No Bet", home, hg > ag, "draw refunded", ph / (ph + pa_), "H", ("dnb_home", None, ""))
+    add("Draw No Bet", away, hg < ag, "draw refunded", pa_ / (ph + pa_), "A", ("dnb_away", None, ""))
+    add("Asian Handicap", f"{home} -1.5", hg - ag >= 2, "needs a 2+ goal home win", side="H",
+        code=("ah_home", -1.5, ""))
+    add("Asian Handicap", f"{home} +1.5", ag - hg <= 1, "loses only to a 2+ goal away win", side="H",
+        code=("ah_home", 1.5, ""))
+    add("Asian Handicap", f"{away} -1.5", ag - hg >= 2, "needs a 2+ goal away win", side="A",
+        code=("ah_away", -1.5, ""))
+    add("Asian Handicap", f"{away} +1.5", hg - ag <= 1, "loses only to a 2+ goal home win", side="A",
+        code=("ah_away", 1.5, ""))
+    add("Team Total Goals", f"{home} Over 1.5", hg >= 2, f"home expected goals {lh:.1f}",
+        code=("home_over", 1.5, ""))
+    add("Team Total Goals", f"{home} Under 1.5", hg <= 1, f"home expected goals {lh:.1f}",
+        code=("home_under", 1.5, ""))
+    add("Team Total Goals", f"{away} Over 0.5", ag >= 1, f"away expected goals {la:.1f}",
+        code=("away_over", 0.5, ""))
+    add("Team Total Goals", f"{away} Under 0.5", ag == 0, f"away expected goals {la:.1f}",
+        code=("away_under", 0.5, ""))
     i, j = np.unravel_index(m.argmax(), m.shape)
-    add("Correct Score", f"{i}-{j}", (hg == i) & (ag == j), "the single most likely scoreline")
+    add("Correct Score", f"{i}-{j}", (hg == i) & (ag == j), "the single most likely scoreline",
+        code=("cs", None, f"{i}-{j}"))
     hf = htft_probs(lh, la)
     best = max(hf, key=hf.get)
     ft = {"1": hg > ag, "X": hg == ag, "2": hg < ag}[best[-1]]
-    add("Half-Time/Full-Time", best, ft, "the most likely half-time/full-time result", hf[best])
+    add("Half-Time/Full-Time", best, ft, "the most likely half-time/full-time result", hf[best],
+        code=("htft", None, best))
     return out
 
 
@@ -274,7 +290,9 @@ def risk(p: float) -> str:
     return "Low" if pct >= 85 else ("Medium" if pct >= 70 else "High")
 
 
-def analyse_event(event: dict, min_books: int = 1, min_cond: float = 0.5) -> dict:
+def analyse_event(event: dict, min_books: int = 1, min_cond: float = 0.5, con=None) -> dict:
+    """One fixture's predicted outcome and top-3 markets; with `con`, the fair 1X2 and the
+    picks are saved for grading (weekend_records)."""
     home, away = event["home_team"], event["away_team"]
     row = {"match": f"{home} vs {away}", "competition": LEAGUES.get(event.get("_league"), event.get("_league")),
            "kickoff_utc": event["commence_time"][:16].replace("T", " "), "predicted_score": None}
@@ -288,6 +306,12 @@ def analyse_event(event: dict, min_books: int = 1, min_cond: float = 0.5) -> dic
     label = {"1": f"1 ({home} win)", "X": "X (draw)", "2": f"2 ({away} win)"}[predicted]
     books = probs["n_books"]
     picks = top_markets(candidates(home, away, probs, m, lh, la), predicted, m, min_cond=min_cond)
+    if con is not None:
+        import weekend_records as wr
+        wr.record_fixture(con, event, probs)
+        for c in picks:
+            market, line, note = c["code"]
+            wr.record_pick(con, "alt_market", event, market, c["prob"], line, note=note or c["selection"])
     return {**row, "predicted_outcome": label,
             "confidence": f"{p * 100:.0f}% ({books} book{'s' if books != 1 else ''})",
             "alternative_markets": [{"market": c["market"], "selection": c["selection"],
@@ -297,10 +321,17 @@ def analyse_event(event: dict, min_books: int = 1, min_cond: float = 0.5) -> dic
 
 
 def build(day: date | None = None, leagues: list[str] | None = None, min_books: int = 1,
-          min_cond: float = 0.5, strict: bool = True) -> tuple[list[dict], datetime]:
+          min_cond: float = 0.5, strict: bool = True, record: bool = True) -> tuple[list[dict], datetime]:
     start, end = weekend_window(day)
     events = fetch_events(leagues or list(LEAGUES), start, end, strict)
-    return [analyse_event(e, min_books, min_cond) for e in events], start
+    con = None
+    if record:
+        import db
+        con = db.connect()
+    rows = [analyse_event(e, min_books, min_cond, con) for e in events]
+    if con is not None:
+        con.commit()
+    return rows, start
 
 
 # --- output ---------------------------------------------------------------------
@@ -365,7 +396,7 @@ def main(argv: list[str]) -> None:
     if unknown:
         sys.exit(f"Unknown league(s) {unknown}. Use: {', '.join(pa.SPORT_KEYS)}")
     rows, start = build(day, leagues, int(opts.get("min-books", 1)), float(opts.get("min-cond", 0.5)),
-                        strict="--no-strict" not in argv)
+                        strict="--no-strict" not in argv, record="--no-record" not in argv)
     paths = write_outputs(rows, start, opts.get("out", "reports"))
     print(summary(rows, start, paths))
 

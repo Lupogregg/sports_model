@@ -18,7 +18,8 @@ printed ranking of the most likely team totals across all fixtures.
 
 CLI:
   python team_goals.py [YYYY-MM-DD] [--lines=0.5,1.5] [--min=70] [--top=25]
-                       [--leagues=EPL,LA_LIGA] [--min-books=1] [--no-strict]
+                       [--leagues=EPL,LA_LIGA] [--min-books=1] [--no-strict] [--no-record]
+Every team total is saved to the DB and graded by `weekend_records.py grade`.
 --lines picks the team-total lines ranked (0.5 = scores 1+, 1.5 = 2+,
 2.5 = 3+); --min is the lowest probability (%) shown in the ranking.
 """
@@ -37,9 +38,10 @@ import parlay_client as pa
 LINES = (0.5, 1.5, 2.5)
 
 
-def team_rows(event: dict, min_books: int = 1) -> list[dict]:
+def team_rows(event: dict, min_books: int = 1, con=None) -> list[dict]:
     """Two rows (home, away) with expected goals and P(over line) for each line,
-    or [] when the fixture has no prices."""
+    or [] when the fixture has no prices. With `con`, the fair 1X2 and every team
+    total are saved for grading (weekend_records)."""
     probs = am.match_probs(event.get("_books") or [], min_books)
     if not probs:
         return []
@@ -59,14 +61,28 @@ def team_rows(event: dict, min_books: int = 1) -> list[dict]:
             row[f"over_{line}"] = round(p * 100)
             row[f"over_{line}_fair_odds"] = round(1 / p, 2) if p > 0 else None
         out.append(row)
+    if con is not None:
+        import weekend_records as wr
+        wr.record_fixture(con, event, probs)
+        for row in out:
+            for line in LINES:
+                wr.record_pick(con, "team_goals", event, f"{row['venue']}_over", row[f"over_{line}"] / 100,
+                               line, note=row["team"])
     return out
 
 
 def build(day: date | None = None, leagues: list[str] | None = None, min_books: int = 1,
-          strict: bool = True) -> tuple[list[dict], datetime]:
+          strict: bool = True, record: bool = True) -> tuple[list[dict], datetime]:
     start, end = am.weekend_window(day)
     events = am.fetch_events(leagues or list(am.LEAGUES), start, end, strict)
-    return [r for e in events for r in team_rows(e, min_books)], start
+    con = None
+    if record:
+        import db
+        con = db.connect()
+    rows = [r for e in events for r in team_rows(e, min_books, con)]
+    if con is not None:
+        con.commit()
+    return rows, start
 
 
 def ranking(rows: list[dict], lines: list[float], min_pct: int = 70) -> list[dict]:
@@ -127,7 +143,8 @@ def main(argv: list[str]) -> None:
     bad = [x for x in lines if x not in LINES]
     if bad:
         sys.exit(f"Unsupported line(s) {bad}. Use {', '.join(map(str, LINES))}")
-    rows, start = build(day, leagues, int(opts.get("min-books", 1)), strict="--no-strict" not in argv)
+    rows, start = build(day, leagues, int(opts.get("min-books", 1)), strict="--no-strict" not in argv,
+                        record="--no-record" not in argv)
     paths = write_outputs(rows, start, opts.get("out", "reports"))
     print(summary(rows, start, lines, int(opts.get("min", 70)), int(opts.get("top", 25)), paths))
 
