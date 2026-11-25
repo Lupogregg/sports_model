@@ -269,21 +269,68 @@ def report(since: str | None = None) -> str:
 
 # --- form and head-to-head (context only) -----------------------------------------
 
+# football-data.co.uk short names -> the full names ParlayAPI / FotMob use (so _is can match them)
+FD_ALIASES = {
+    "Man United": "Manchester United", "Man City": "Manchester City", "Nott'm Forest": "Nottingham Forest",
+    "Wolves": "Wolverhampton Wanderers", "Sheffield Weds": "Sheffield Wednesday", "Sheffield United":
+    "Sheffield United", "West Brom": "West Bromwich Albion", "QPR": "Queens Park Rangers",
+    "Ath Madrid": "Atletico Madrid", "Ath Bilbao": "Athletic Bilbao", "Sociedad": "Real Sociedad",
+    "Betis": "Real Betis", "Celta": "Celta Vigo", "Vallecano": "Rayo Vallecano", "Espanol": "Espanyol",
+    "Alaves": "Deportivo Alaves", "Paris SG": "Paris Saint Germain", "St Etienne": "Saint Etienne",
+    "M'gladbach": "Borussia Monchengladbach", "Dortmund": "Borussia Dortmund", "Leverkusen":
+    "Bayer Leverkusen", "Ein Frankfurt": "Eintracht Frankfurt", "FC Koln": "FC Koln", "Hoffenheim":
+    "TSG Hoffenheim", "Stuttgart": "VfB Stuttgart", "Freiburg": "SC Freiburg", "Mainz": "Mainz 05",
+    "Hamburg": "Hamburger SV", "Schalke 04": "Schalke 04", "Heidenheim": "FC Heidenheim",
+    "Milan": "AC Milan", "Roma": "AS Roma", "Verona": "Hellas Verona", "Sp Lisbon": "Sporting Lisbon",
+    "Sp Braga": "Braga", "Guimaraes": "Vitoria Guimaraes", "PSV Eindhoven": "PSV Eindhoven",
+    "For Sittard": "Fortuna Sittard", "Go Ahead Eagles": "Go Ahead Eagles", "Nijmegen": "NEC Nijmegen",
+    "Zwolle": "PEC Zwolle", "St Mirren": "St. Mirren", "St Johnstone": "St. Johnstone",
+    "Dundee United": "Dundee United", "St. Gilloise": "Union Saint-Gilloise", "Club Brugge": "Club Brugge",
+    "St Truiden": "Sint-Truiden", "Oud-Heverlee Leuven": "OH Leuven", "Standard": "Standard Liege",
+    "Gaziantep": "Gaziantep FK", "Buyuksehyr": "Istanbul Basaksehir", "Karagumruk": "Fatih Karagumruk",
+}
+FD_EXTRA_DIVS = {"BELGIUM_PRO_LEAGUE": "B1", "TURKEY_SUPER_LIG": "T1"}   # main-league CSVs, same format
+FOTMOB_ALIAS = {"UEFA_CHAMPIONS_LEAGUE": "UCL"}
+H2H_SEASONS = 4   # previous football-data seasons loaded for head-to-head
+
+
+def _fd_history(league: str) -> list[dict]:
+    """Previous seasons' results from football-data.co.uk (free, cached 24 h); the current
+    season comes from FotMob, so it is left out here to avoid double counting."""
+    import football_data as fd
+    fd.DIVS.update(FD_EXTRA_DIVS)
+    if league not in fd.DIVS:
+        return []
+    cur = int(fd._current_season()[:2])
+    seasons = [f"{y - 1:02d}{y:02d}" for y in range(cur, cur - H2H_SEASONS, -1)]
+    return [{"date": m["date"], "home": FD_ALIASES.get(m["home"], m["home"]),
+             "away": FD_ALIASES.get(m["away"], m["away"]), "hg": m["hg"], "ag": m["ag"]}
+            for m in fd.load(league, seasons)]
+
+
 def _results(league: str | None) -> list[dict]:
-    """Stored final scores plus FotMob's current season for the league (if covered)."""
+    """Stored final scores (ParlayAPI and FotMob-graded), FotMob's current season and
+    football-data.co.uk's previous seasons for the league (where covered)."""
     con = db.connect()
     # one league only, so 'Inter' never meets 'Inter Miami' (see _is)
-    sport = pa.SPORT_KEYS.get((league or "").upper())
-    rows = [dict(r) for r in con.execute("SELECT date, home, away, hg, ag FROM matches "
-                                         "WHERE match_id LIKE 'pa:%' AND league_id = ?", (sport,)).fetchall()]
+    lg = (league or "").upper()
+    sport = pa.SPORT_KEYS.get(lg)
+    rows = [dict(r) for r in con.execute("SELECT date, home, away, hg, ag FROM matches WHERE "
+                                         "(match_id LIKE 'pa:%' OR match_id LIKE 'fm:%') AND league_id = ?",
+                                         (sport,)).fetchall()]
     if league:
         try:
             import xg_data
-            if league.upper() in xg_data.FOTMOB_LEAGUES:
+            fm = FOTMOB_ALIAS.get(lg, lg)
+            if fm in xg_data.FOTMOB_LEAGUES:
                 rows += [{"date": m["kickoff"], "home": m["home"], "away": m["away"], "hg": m["hg"], "ag": m["ag"]}
-                         for m in xg_data.fotmob_fixtures(league) if m["finished"]]
+                         for m in xg_data.fotmob_fixtures(fm) if m["finished"]]
         except Exception as e:  # noqa: BLE001 - context only
             print(f"(FotMob results unavailable: {e})", file=sys.stderr)
+        try:
+            rows += _fd_history(lg)
+        except Exception as e:  # noqa: BLE001 - context only
+            print(f"(football-data history unavailable: {e})", file=sys.stderr)
     seen, out = set(), []
     for r in sorted(rows, key=lambda r: r["date"] or "", reverse=True):
         k = ((r["date"] or "")[:10], r["hg"], r["ag"])
@@ -294,12 +341,21 @@ def _results(league: str | None) -> list[dict]:
     return out
 
 
+# normalised (alt_markets._norm) spellings that differ between ParlayAPI, FotMob and football-data
+TEAM_ALIASES = {
+    "psg": "paris saint germain", "bayern munchen": "bayern munich", "sporting cp": "sporting lisbon",
+    "gimnasia lp": "gimnasia la plata", "gimnasia esgrima mendoza": "gimnasia mendoza",
+    "inter milan": "inter", "internazionale": "inter",
+}
+
+
 def _is(team: str, name: str) -> bool:
     """Same club? Stricter than alt_markets.similar: 'Manchester United' vs
     'Manchester City' scores 0.81 there, so use containment or ratio >= 0.9."""
     import difflib
     import alt_markets as am
     a, b = am._norm(team), am._norm(name)
+    a, b = TEAM_ALIASES.get(a, a), TEAM_ALIASES.get(b, b)
     if not a or not b:
         return False
     short, long_ = sorted((a, b), key=len)

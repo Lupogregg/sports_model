@@ -24,12 +24,13 @@ Many picks at 55-70% each: expect to lose several per day; a slip of them is lon
 CLI:
   python mid_odds.py [YYYY-MM-DD] [--odds=1.4-1.9] [--margin=0.05] [--hours=24]
                      [--leagues=EPL,UEFA_CHAMPIONS_LEAGUE] [--min-books=1] [--n=20]
-                     [--no-record] [--no-strict]
+                     [--no-record] [--no-strict] [--no-context]
 """
 
 import csv
 import json
 import math
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -152,13 +153,17 @@ def choose(games: list[dict], penalty: float = VARIETY_PENALTY) -> list[dict]:
 
 def build(day: date | None = None, hours: float = 24, leagues: list[str] | None = None, lo: float = 1.4,
           hi: float = 1.9, margin: float = 0.05, min_books: int = 1, n: int = 20, record: bool = True,
-          strict: bool = True) -> tuple[list[dict], datetime, int]:
+          strict: bool = True, context: bool = True) -> tuple[list[dict], datetime, int]:
     start, end = day_window(day, hours)
-    events = am.fetch_events(leagues or list(am.LEAGUES), start, end, strict)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    events = [e for e in am.fetch_events(leagues or list(am.LEAGUES), start, end, strict)
+              if e["commence_time"][:19] > now]   # not-yet-started games only
     con = db.connect()
     games = [g for g in (game_options(e, min_books, lo, hi, margin, con) for e in events) if g]
     picks = sorted(choose(games), key=lambda c: -c["calibrated"])[:n]
     picks.sort(key=lambda c: c["kickoff_utc"])
+    if context:
+        add_context(picks)
     if record:
         for c in picks:   # a rerun replaces the game's earlier, still ungraded pick
             con.execute("DELETE FROM predictions WHERE source=? AND match_key=? AND outcome IS NULL",
@@ -170,12 +175,42 @@ def build(day: date | None = None, hours: float = 24, leagues: list[str] | None 
     return picks, start, len(events)
 
 
+def add_context(picks: list[dict]) -> None:
+    """Last-5 form and last-5 head-to-head per pick (context only: never changes a probability)."""
+    cache: dict[str, list] = {}
+    for c in picks:
+        e, lg = c["event"], c["event"].get("_league")
+        if lg not in cache:
+            cache[lg] = wr._results(lg)
+        res = cache[lg]
+        c["form_home"] = wr.form(e["home_team"], results=res) or "-"
+        c["form_away"] = wr.form(e["away_team"], results=res) or "-"
+        c["h2h"] = wr.head_to_head(e["home_team"], e["away_team"], n=5, results=res)
+
+
+def h2h_summary(c: dict) -> str:
+    """'H2H (5): Hosts 2W, 1D, Guests 2W; last Hosts 2-1 Guests' from the pick's h2h lines."""
+    home = c["event"]["home_team"]
+    lines = c.get("h2h") or []
+    if not lines:
+        return "H2H: none stored"
+    w = d = l = 0
+    for ln in lines:
+        _, rest = ln.split(" ", 1)
+        m = re.search(r" (\d+)-(\d+) ", rest)
+        hg, ag = int(m.group(1)), int(m.group(2))
+        first = rest[:m.start()]
+        gf, ga = (hg, ag) if wr._is(home, first) else (ag, hg)
+        w, d, l = w + (gf > ga), d + (gf == ga), l + (gf < ga)
+    return (f"H2H ({len(lines)}): {home} {w}W {d}D {l}L; last {lines[0][11:]} ({lines[0][:10]})")
+
+
 def write_outputs(picks: list[dict], start: datetime, out_dir: str | Path = "reports") -> list[Path]:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = out_dir / f"mid_odds_{start.date().isoformat()}"
     keys = ["kickoff_utc", "competition", "match", "market", "label", "prob", "calibrated",
-            "fair_odds", "est_price", "reason", "books", "alternatives"]
+            "fair_odds", "est_price", "reason", "books", "alternatives", "form_home", "form_away", "h2h"]
     rows = [{k: c.get(k) for k in keys} for c in picks]
     paths = [stem.with_suffix(".json"), stem.with_suffix(".csv")]
     paths[0].write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -185,7 +220,7 @@ def write_outputs(picks: list[dict], start: datetime, out_dir: str | Path = "rep
         for r in rows:
             w.writerow({**r, "prob": round(r["prob"] * 100), "calibrated": round(r["calibrated"] * 100),
                         "fair_odds": round(r["fair_odds"], 2), "est_price": round(r["est_price"], 2),
-                        "alternatives": " | ".join(r["alternatives"])})
+                        "alternatives": " | ".join(r["alternatives"]), "h2h": " | ".join(r["h2h"] or [])})
     return paths
 
 
@@ -200,6 +235,8 @@ def summary(picks: list[dict], start: datetime, n_events: int, lo: float, hi: fl
                    f"[{c['competition']}, {c['books']} book{'s' if c['books'] != 1 else ''}]")
         if c["alternatives"]:
             out.append(f"      alt: {'; '.join(c['alternatives'])}")
+        if "h2h" in c:
+            out.append(f"      form {c['form_home']} / {c['form_away']}; {h2h_summary(c)}")
     if picks:
         exp = sum(c["calibrated"] for c in picks)
         types = sorted({c["type"] for c in picks})
@@ -222,7 +259,8 @@ def main(argv: list[str]) -> None:
     margin = float(opts.get("margin", 0.05))
     picks, start, n_events = build(day, float(opts.get("hours", 24)), leagues, lo, hi, margin,
                                    int(opts.get("min-books", 1)), int(opts.get("n", 20)),
-                                   record="--no-record" not in argv, strict="--no-strict" not in argv)
+                                   record="--no-record" not in argv, strict="--no-strict" not in argv,
+                                   context="--no-context" not in argv)
     paths = write_outputs(picks, start, opts.get("out", "reports"))
     print(summary(picks, start, n_events, lo, hi, margin, paths))
 

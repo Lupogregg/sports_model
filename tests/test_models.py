@@ -678,3 +678,21 @@ class FotmobScoresTests(unittest.TestCase):
             got = wr.fotmob_scores("BELGIUM_PRO_LEAGUE", 3, now=datetime(2026, 11, 25, tzinfo=timezone.utc))
         self.assertEqual(got, [{"id": "fm:1", "commence_time": "2026-11-22T15:00:00Z", "home_team": "Genk",
                                 "away_team": "Gent", "hg": 2, "ag": 1}])
+
+
+class HeadToHeadContextTests(unittest.TestCase):
+    def test_aliases_and_summary(self):
+        import mid_odds as mo
+        import weekend_records as wr
+        self.assertTrue(wr._is("PSG", "Paris Saint-Germain"))
+        self.assertTrue(wr._is("Bayern Munich", "Bayern München"))
+        self.assertFalse(wr._is("Gimnasia La Plata", "Gimnasia Mendoza"))
+        self.assertEqual(wr.FD_ALIASES["Man United"], "Manchester United")
+        res = [{"date": "2026-03-01", "home": "Mainz 05", "away": "Hosts", "hg": 2, "ag": 1},
+               {"date": "2025-10-01", "home": "Hosts", "away": "Mainz 05", "hg": 1, "ag": 1},
+               {"date": "2025-04-01", "home": "Hosts", "away": "Other", "hg": 3, "ag": 0}]
+        c = {"event": {"home_team": "Hosts", "away_team": "Mainz 05"},
+             "h2h": wr.head_to_head("Hosts", "Mainz 05", results=res)}
+        self.assertEqual(len(c["h2h"]), 2)
+        self.assertEqual(mo.h2h_summary(c), "H2H (2): Hosts 0W 1D 1L; last Mainz 05 2-1 Hosts (2026-03-01)")
+        self.assertEqual(wr.form("Hosts", results=res), "LDW")
