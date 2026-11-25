@@ -346,6 +346,7 @@ TEAM_ALIASES = {
     "psg": "paris saint germain", "bayern munchen": "bayern munich", "sporting cp": "sporting lisbon",
     "gimnasia lp": "gimnasia la plata", "gimnasia esgrima mendoza": "gimnasia mendoza",
     "inter milan": "inter", "internazionale": "inter",
+    "paris": "paris fc",   # 'Paris FC' normalises to 'paris', which whole-word-matches PSG
 }
 
 

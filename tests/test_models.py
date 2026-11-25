@@ -687,6 +687,8 @@ class HeadToHeadContextTests(unittest.TestCase):
         self.assertTrue(wr._is("PSG", "Paris Saint-Germain"))
         self.assertTrue(wr._is("Bayern Munich", "Bayern München"))
         self.assertFalse(wr._is("Gimnasia La Plata", "Gimnasia Mendoza"))
+        self.assertFalse(wr._is("PSG", "Paris FC"))
+        self.assertTrue(wr._is("Paris FC", "Paris"))
         self.assertEqual(wr.FD_ALIASES["Man United"], "Manchester United")
         res = [{"date": "2026-03-01", "home": "Mainz 05", "away": "Hosts", "hg": 2, "ag": 1},
                {"date": "2025-10-01", "home": "Hosts", "away": "Mainz 05", "hg": 1, "ag": 1},
