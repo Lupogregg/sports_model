@@ -638,3 +638,29 @@ class TeamNameMatchTests(unittest.TestCase):
         self.assertTrue(wr._is("Borussia Mönchengladbach", "Borussia Monchengladbach"))
         self.assertTrue(wr._is("Brighton", "Brighton & Hove Albion"))
         # 'Inter' does contain-match 'Inter Miami': _results() keeps one league at a time for that reason
+
+
+class MidOddsTests(unittest.TestCase):
+    def test_options_in_band_and_variety(self):
+        import mid_odds as mo
+        book = AltMarketsTests._book(1.6, 4.0, 5.5)
+        ev = {"id": "x", "home_team": "Hosts", "away_team": "Guests", "commence_time": "2026-11-24T20:00:00Z",
+              "_league": "EPL", "_books": [book, book]}
+        g = mo.game_options(ev, 1, 1.4, 1.9, 0.05)
+        self.assertTrue(g["options"])
+        for o in g["options"]:
+            self.assertTrue(1.4 <= o["est_price"] <= 1.9)
+            self.assertAlmostEqual(o["est_price"], 1 / o["prob"] / 1.05, places=9)
+        self.assertEqual(len({o["code"] for o in g["options"]}), len(g["options"]))
+        # two identical games: the second avoids the first pick's market type if close
+        ev2 = {**ev, "id": "y", "home_team": "Hosts B", "away_team": "Guests B"}
+        picks = mo.choose([g, mo.game_options(ev2, 1, 1.4, 1.9, 0.05)], penalty=1.0)
+        self.assertNotEqual(picks[0]["type"], picks[1]["type"])
+
+    def test_combo_settle(self):
+        import weekend_records as wr
+        note = "home_win:+match_over:1.5"
+        self.assertEqual(wr.settle("combo", None, 2, 0, note), 1)
+        self.assertEqual(wr.settle("combo", None, 1, 0, note), 0)
+        self.assertEqual(wr.settle("combo", None, 1, 1, "dc_X2:+match_over:1.5"), 1)
+        self.assertIsNone(wr.settle("combo", None, 1, 1, "dnb_home:+match_over:1.5"))

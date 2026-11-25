@@ -89,6 +89,12 @@ def settle(market: str, line: float | None, hg: int, ag: int, note: str = "") ->
         return None if diff == 0 else int((diff > 0) == (market == "dnb_home"))
     if market == "cs":
         return int(note == f"{hg}-{ag}")
+    if market == "combo":   # note "home_win:+match_over:1.5": every leg must win
+        legs = []
+        for part in note.split("+"):
+            m, _, ln = part.partition(":")
+            legs.append(settle(m, float(ln) if ln else None, hg, ag))
+        return None if None in legs else int(all(legs))
     if market in ("ah_home", "ah_away") and line is not None:
         margin = (diff if market == "ah_home" else -diff) + line
         return None if margin == 0 else int(margin > 0)
