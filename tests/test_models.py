@@ -664,3 +664,17 @@ class MidOddsTests(unittest.TestCase):
         self.assertEqual(wr.settle("combo", None, 1, 0, note), 0)
         self.assertEqual(wr.settle("combo", None, 1, 1, "dc_X2:+match_over:1.5"), 1)
         self.assertIsNone(wr.settle("combo", None, 1, 1, "dnb_home:+match_over:1.5"))
+
+
+class FotmobScoresTests(unittest.TestCase):
+    def test_fallback_shape_and_window(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+        import weekend_records as wr
+        fx = [{"id": "1", "kickoff": "2026-11-22T15:00:00Z", "home": "Genk", "away": "Gent", "finished": True, "hg": 2, "ag": 1},
+              {"id": "2", "kickoff": "2026-11-10T15:00:00Z", "home": "A", "away": "B", "finished": True, "hg": 0, "ag": 0},
+              {"id": "3", "kickoff": "2026-11-28T15:00:00Z", "home": "C", "away": "D", "finished": False, "hg": None, "ag": None}]
+        with mock.patch("xg_data.fotmob_fixtures", return_value=fx):
+            got = wr.fotmob_scores("BELGIUM_PRO_LEAGUE", 3, now=datetime(2026, 11, 25, tzinfo=timezone.utc))
+        self.assertEqual(got, [{"id": "fm:1", "commence_time": "2026-11-22T15:00:00Z", "home_team": "Genk",
+                                "away_team": "Gent", "hg": 2, "ag": 1}])

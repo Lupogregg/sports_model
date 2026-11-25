@@ -42,7 +42,7 @@ import db
 import parlay_client as pa
 
 FAIR_SOURCE = "pa_consensus"
-SOURCES = ("pa_consensus", "alt_market", "team_goals", "handicap_pick")
+SOURCES = ("pa_consensus", "alt_market", "team_goals", "handicap_pick", "mid_odds_pick")
 BANDS = [(0.5, 0.7), (0.7, 0.8), (0.8, 0.85), (0.85, 0.9), (0.9, 0.95), (0.95, 1.01)]
 PRIOR_N = 50          # calibration: pseudo-count given to the price itself
 
@@ -108,11 +108,31 @@ def settle(market: str, line: float | None, hg: int, ag: int, note: str = "") ->
 
 # --- results ----------------------------------------------------------------------
 
+# ParlayAPI /scores returned [] for these on 25 Nov 2026 although games had finished: use FotMob instead
+NO_PA_SCORES = {"CHAMPIONSHIP", "BELGIUM_PRO_LEAGUE", "TURKEY_SUPER_LIG", "EREDIVISIE",
+                "ARGENTINA_PRIMERA", "BRAZIL_SERIE_A", "SCOTTISH_PREMIERSHIP"}
+
+
+def fotmob_scores(league: str, days: int = 3, now: datetime | None = None) -> list[dict]:
+    """Finished FotMob games of the last `days` days, in the ParlayAPI scores shape (id 'fm:<id>')."""
+    import xg_data
+    if league.upper() not in xg_data.FOTMOB_LEAGUES:
+        return []
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=days + 1)).strftime("%Y-%m-%d")
+    return [{"id": f"fm:{m['id']}", "commence_time": m["kickoff"], "home_team": m["home"],
+             "away_team": m["away"], "hg": m["hg"], "ag": m["ag"]}
+            for m in xg_data.fotmob_fixtures(league, max_age_hours=2)
+            if m["finished"] and (m["kickoff"] or "") >= since]
+
+
 def fetch_scores(league: str, days: int = 3) -> list[dict]:
-    """Completed games of a league in the last `days` days from ParlayAPI (cached 2 h)."""
+    """Completed games of a league in the last `days` days from ParlayAPI (cached 2 h);
+    FotMob for leagues ParlayAPI has no scores for, or when it returns none."""
+    if league in NO_PA_SCORES:
+        return fotmob_scores(league, days)
     sport = pa.SPORT_KEYS.get(league)
     if not sport or not pa.enabled():
-        return []
+        return fotmob_scores(league, days)
 
     def fetch():
         if not pa.can_spend(2):
@@ -130,7 +150,7 @@ def fetch_scores(league: str, days: int = 3) -> list[dict]:
             continue
         if e.get("completed"):
             out.append({**e, "hg": hg, "ag": ag})
-    return out
+    return out or fotmob_scores(league, days)
 
 
 def store_results(con, league: str, games: list[dict]) -> int:
@@ -138,7 +158,7 @@ def store_results(con, league: str, games: list[dict]) -> int:
     for g in games:
         con.execute("INSERT OR REPLACE INTO matches (match_id, league_id, date, home, away, hg, ag) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (f"pa:{g['id']}", sport, g["commence_time"], g["home_team"], g["away_team"], g["hg"], g["ag"]))
+                    (g["id"] if g["id"].startswith("fm:") else f"pa:{g['id']}", sport, g["commence_time"], g["home_team"], g["away_team"], g["hg"], g["ag"]))
     return len(games)
 
 
@@ -191,6 +211,7 @@ def grade(days: int = 3, now: datetime | None = None) -> str:
                         (res, profit, db.now(), r["id"]))
             graded += res is not None
             voided += res is None
+        con.commit()   # release the write lock: the next fetch_scores caches via its own connection
     con.commit()
     return (f"Weekend records: {graded} graded, {voided} void/push, {unmatched} without a result yet; "
             f"{stored} final scores stored." + ("".join("\n" + n for n in notes)))

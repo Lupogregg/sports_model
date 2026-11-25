@@ -47,6 +47,8 @@ FOTMOB_LEAGUES = {  # verified 19 Nov 2026
     "EPL": 47, "CHAMPIONSHIP": 48, "LA_LIGA": 87, "BUNDESLIGA": 54, "SERIE_A": 55,
     "LIGUE_1": 53, "EREDIVISIE": 57, "PRIMEIRA_LIGA": 61, "SCOTTISH_PREMIERSHIP": 64,
     "MLS": 130, "UCL": 42,
+    # verified 25 Nov 2026 (results fallback for weekend_records.grade)
+    "BELGIUM_PRO_LEAGUE": 40, "TURKEY_SUPER_LIG": 71, "ARGENTINA_PRIMERA": 112, "BRAZIL_SERIE_A": 268,
 }
 UNDERSTAT_LEAGUES = {"EPL": "EPL", "LA_LIGA": "La_liga", "BUNDESLIGA": "Bundesliga",
                      "SERIE_A": "Serie_A", "LIGUE_1": "Ligue_1"}
