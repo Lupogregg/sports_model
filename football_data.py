@@ -31,6 +31,7 @@ DIVS = {
     "EPL": "E0", "CHAMPIONSHIP": "E1", "LA_LIGA": "SP1", "LA_LIGA_2": "SP2",
     "BUNDESLIGA": "D1", "BUNDESLIGA_2": "D2", "SERIE_A": "I1", "SERIE_B": "I2",
     "LIGUE_1": "F1", "EREDIVISIE": "N1", "PRIMEIRA_LIGA": "P1", "SCOTTISH_PREMIERSHIP": "SC0",
+    "BELGIUM_PRO_LEAGUE": "B1", "TURKEY_SUPER_LIG": "T1",
 }
 TOP5 = ["EPL", "LA_LIGA", "BUNDESLIGA", "SERIE_A", "LIGUE_1"]
 
@@ -134,6 +135,58 @@ def load(league: str, seasons: list[str]) -> list[dict]:
         except RuntimeError as e:
             print(f"  skipped: {e}", file=sys.stderr)
     return rows
+
+
+# "Extra leagues" (calendar-year seasons, all seasons in one file, different columns:
+# Country,League,Season,Date,Time,Home,Away,HG,AG,Res,...). Current to the previous day
+# on 1 Dec 2026.
+NEW_BASE_URL = "https://www.football-data.co.uk/new"
+NEW_LEAGUES = {"ARGENTINA_PRIMERA": "ARG", "BRAZIL_SERIE_A": "BRA", "MLS": "USA"}
+
+
+def fetch_new_csv(code: str, max_age_hours: float = 6) -> str:
+    path = CACHE / "new" / f"{code}.csv"
+    if path.exists() and (datetime.now().timestamp() - path.stat().st_mtime) / 3600 <= max_age_hours:
+        return path.read_text(encoding="utf-8")
+    resp = requests.get(f"{NEW_BASE_URL}/{code}.csv", timeout=60, headers={"User-Agent": "sports-model-client"})
+    if resp.status_code != 200:
+        raise RuntimeError(f"football-data new/{code}: HTTP {resp.status_code}")
+    try:
+        text = resp.content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = resp.content.decode("latin-1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
+def parse_new(text: str) -> list[dict]:
+    """Rows of an extra-league CSV: date, kickoff, home, away, hg, ag (finished games only)."""
+    out = []
+    for r in csv.DictReader(io.StringIO(text)):
+        r = {(k or "").strip(): (v or "").strip() for k, v in r.items()}
+        d = _date(r.get("Date", ""))
+        try:
+            hg, ag = int(float(r["HG"])), int(float(r["AG"]))
+        except (KeyError, ValueError):
+            continue
+        if d and r.get("Home") and r.get("Away"):
+            out.append({"date": d, "kickoff": f"{d}T{r.get('Time') or '15:00'}:00+00:00",
+                        "home": r["Home"], "away": r["Away"], "hg": hg, "ag": ag})
+    return out
+
+
+def recent_results(league: str, since: str, max_age_hours: float = 6) -> list[dict]:
+    """Finished games of `league` on or after `since` (YYYY-MM-DD) from the current season's CSV
+    (or the extra-league CSV); refreshed every `max_age_hours`. [] if football-data has no file."""
+    league = league.upper()
+    if league in NEW_LEAGUES:
+        rows = parse_new(fetch_new_csv(NEW_LEAGUES[league], max_age_hours))
+    elif league in DIVS:
+        rows = parse(fetch_csv(league, _current_season(), max_age_hours), league)
+    else:
+        return []
+    return [r for r in rows if r["date"] >= since]
 
 
 # --- backtest -----------------------------------------------------------------

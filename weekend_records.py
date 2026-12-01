@@ -108,9 +108,38 @@ def settle(market: str, line: float | None, hg: int, ag: int, note: str = "") ->
 
 # --- results ----------------------------------------------------------------------
 
-# ParlayAPI /scores returned [] for these on 25 Nov 2026 although games had finished: use FotMob instead
+# ParlayAPI /scores returned [] for these on 25 Nov 2026 although games had finished: use
+# football-data.co.uk instead (FotMob's API answers 401 since 1 Dec 2026; kept as a last try)
 NO_PA_SCORES = {"CHAMPIONSHIP", "BELGIUM_PRO_LEAGUE", "TURKEY_SUPER_LIG", "EREDIVISIE",
                 "ARGENTINA_PRIMERA", "BRAZIL_SERIE_A", "SCOTTISH_PREMIERSHIP"}
+# football-data updates a day or more after the games, so wait longer before closing a pick unresulted
+FD_GRADE_DAYS = 7
+
+
+def fd_scores(league: str, days: int = FD_GRADE_DAYS, now: datetime | None = None) -> list[dict]:
+    """Finished football-data.co.uk games of the last `days` days, in the ParlayAPI scores shape
+    (id 'fd:<date>:<home>:<away>', names through FD_ALIASES)."""
+    import football_data as fd
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=days + 1)).strftime("%Y-%m-%d")
+    out = []
+    for m in fd.recent_results(league, since):
+        home, away = FD_ALIASES.get(m["home"], m["home"]), FD_ALIASES.get(m["away"], m["away"])
+        out.append({"id": f"fd:{m['date']}:{m['home']}:{m['away']}", "commence_time": m["kickoff"],
+                    "home_team": home, "away_team": away, "hg": m["hg"], "ag": m["ag"]})
+    return out
+
+
+def fallback_scores(league: str, days: int) -> list[dict]:
+    """football-data.co.uk, then FotMob; a source that fails is skipped."""
+    for name, f in (("football-data", fd_scores), ("FotMob", fotmob_scores)):
+        try:
+            got = f(league, days)
+        except Exception as e:  # noqa: BLE001 - try the next source
+            print(f"({league}: {name} results unavailable: {e})", file=sys.stderr)
+            continue
+        if got:
+            return got
+    return []
 
 
 def fotmob_scores(league: str, days: int = 3, now: datetime | None = None) -> list[dict]:
@@ -127,12 +156,12 @@ def fotmob_scores(league: str, days: int = 3, now: datetime | None = None) -> li
 
 def fetch_scores(league: str, days: int = 3) -> list[dict]:
     """Completed games of a league in the last `days` days from ParlayAPI (cached 2 h);
-    FotMob for leagues ParlayAPI has no scores for, or when it returns none."""
+    football-data / FotMob for leagues ParlayAPI has no scores for, or when it returns none."""
     if league in NO_PA_SCORES:
-        return fotmob_scores(league, days)
+        return fallback_scores(league, max(days, FD_GRADE_DAYS))
     sport = pa.SPORT_KEYS.get(league)
     if not sport or not pa.enabled():
-        return fotmob_scores(league, days)
+        return fallback_scores(league, days)
 
     def fetch():
         if not pa.can_spend(2):
@@ -140,7 +169,11 @@ def fetch_scores(league: str, days: int = 3) -> list[dict]:
         body = pa._get(f"sports/{sport}/scores", daysFrom=days)
         pa._add_spent(2)
         return body
-    body, _ = aps._cached(f"pa:scores:{sport}:{days}", 2.0, fetch)
+    try:
+        body, _ = aps._cached(f"pa:scores:{sport}:{days}", 2.0, fetch)
+    except Exception as e:  # noqa: BLE001 - over the credit allowance or ParlayAPI down
+        print(f"({league}: ParlayAPI scores unavailable: {e}; trying football-data)", file=sys.stderr)
+        return fallback_scores(league, days)
     out = []
     for e in body or []:
         sc = {s.get("name"): s.get("score") for s in e.get("scores") or []}
@@ -150,7 +183,7 @@ def fetch_scores(league: str, days: int = 3) -> list[dict]:
             continue
         if e.get("completed"):
             out.append({**e, "hg": hg, "ag": ag})
-    return out or fotmob_scores(league, days)
+    return out or fallback_scores(league, days)
 
 
 def store_results(con, league: str, games: list[dict]) -> int:
@@ -158,17 +191,20 @@ def store_results(con, league: str, games: list[dict]) -> int:
     for g in games:
         con.execute("INSERT OR REPLACE INTO matches (match_id, league_id, date, home, away, hg, ag) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (g["id"] if g["id"].startswith("fm:") else f"pa:{g['id']}", sport, g["commence_time"], g["home_team"], g["away_team"], g["hg"], g["ag"]))
+                    (g["id"] if g["id"][:3] in ("fm:", "fd:") else f"pa:{g['id']}", sport, g["commence_time"], g["home_team"], g["away_team"], g["hg"], g["ag"]))
     return len(games)
 
 
 def _find_game(row, games: list[dict]) -> dict | None:
     import alt_markets as am
     best, score = None, 0.0
+    day = datetime.fromisoformat(row["kickoff"][:10])
     for g in games:
-        if g["commence_time"][:10] != row["kickoff"][:10]:
+        # +-1 day: football-data dates are UK local time, kickoffs here are UTC
+        if abs((datetime.fromisoformat(g["commence_time"][:10]) - day).days) > 1:
             continue
-        s = am.similar(row["home"], g["home_team"]) + am.similar(row["away"], g["away_team"])
+        s = sum(1.0 if _is(a, b) else am.similar(a, b)   # _is knows aliases (PSG = Paris SG)
+                for a, b in ((row["home"], g["home_team"]), (row["away"], g["away_team"])))
         if s > score:
             best, score = g, s
     return best if score >= 1.4 else None
@@ -197,7 +233,9 @@ def grade(days: int = 3, now: datetime | None = None) -> str:
         for r in items:
             g = _find_game(r, games)
             if g is None:
-                if r["kickoff"][:10] < oldest:   # outside the scores window: give up
+                lim = oldest if league not in NO_PA_SCORES else \
+                    (now - timedelta(days=max(days, FD_GRADE_DAYS))).strftime("%Y-%m-%d")
+                if r["kickoff"][:10] < lim:   # outside the scores window: give up
                     con.execute("UPDATE predictions SET graded_at=?, note=note || ' [no result]' WHERE id=?",
                                 (db.now(), r["id"]))
                 unmatched += 1
@@ -316,7 +354,7 @@ def _results(league: str | None) -> list[dict]:
     lg = (league or "").upper()
     sport = pa.SPORT_KEYS.get(lg)
     rows = [dict(r) for r in con.execute("SELECT date, home, away, hg, ag FROM matches WHERE "
-                                         "(match_id LIKE 'pa:%' OR match_id LIKE 'fm:%') AND league_id = ?",
+                                         "(match_id LIKE 'pa:%' OR match_id LIKE 'fm:%' OR match_id LIKE 'fd:%') AND league_id = ?",
                                          (sport,)).fetchall()]
     if league:
         try:
@@ -326,7 +364,14 @@ def _results(league: str | None) -> list[dict]:
                 rows += [{"date": m["kickoff"], "home": m["home"], "away": m["away"], "hg": m["hg"], "ag": m["ag"]}
                          for m in xg_data.fotmob_fixtures(fm) if m["finished"]]
         except Exception as e:  # noqa: BLE001 - context only
-            print(f"(FotMob results unavailable: {e})", file=sys.stderr)
+            print(f"(FotMob results unavailable: {e}; using football-data for this season)", file=sys.stderr)
+            try:
+                import football_data as fd
+                rows += [{"date": m["date"], "home": FD_ALIASES.get(m["home"], m["home"]),
+                          "away": FD_ALIASES.get(m["away"], m["away"]), "hg": m["hg"], "ag": m["ag"]}
+                         for m in fd.recent_results(lg, "2000-01-01", 24)]
+            except Exception as e2:  # noqa: BLE001 - context only
+                print(f"(football-data current season unavailable: {e2})", file=sys.stderr)
         try:
             rows += _fd_history(lg)
         except Exception as e:  # noqa: BLE001 - context only

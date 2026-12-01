@@ -680,6 +680,34 @@ class FotmobScoresTests(unittest.TestCase):
                                 "away_team": "Gent", "hg": 2, "ag": 1}])
 
 
+class FootballDataScoresTests(unittest.TestCase):
+    def test_new_csv_parse_and_fd_scores(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+        import football_data as fd
+        import weekend_records as wr
+        text = ("Country,League,Season,Date,Time,Home,Away,HG,AG,Res\n"
+                "Argentina,Liga Profesional,2026,29/11/2026,23:30,Boca Juniors,Gimnasia L.P.,0,0,D\n"
+                "Argentina,Liga Profesional,2026,01/11/2026,20:00,A,B,1,0,H\n"
+                "Argentina,Liga Profesional,2026,30/11/2026,20:00,C,D,,,\n")
+        rows = fd.parse_new(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["kickoff"], "2026-11-29T23:30:00+00:00")
+        with mock.patch("football_data.fetch_new_csv", return_value=text):
+            got = wr.fd_scores("ARGENTINA_PRIMERA", 7, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.assertEqual(got, [{"id": "fd:2026-11-29:Boca Juniors:Gimnasia L.P.",
+                                "commence_time": "2026-11-29T23:30:00+00:00", "home_team": "Boca Juniors",
+                                "away_team": "Gimnasia L.P.", "hg": 0, "ag": 0}])
+
+    def test_fallback_skips_failing_source(self):
+        from unittest import mock
+        import weekend_records as wr
+        game = [{"id": "fm:1"}]
+        with mock.patch("weekend_records.fd_scores", side_effect=RuntimeError("down")), \
+                mock.patch("weekend_records.fotmob_scores", return_value=game):
+            self.assertEqual(wr.fallback_scores("CHAMPIONSHIP", 7), game)
+
+
 class HeadToHeadContextTests(unittest.TestCase):
     def test_aliases_and_summary(self):
         import mid_odds as mo
